@@ -1,0 +1,119 @@
+# سامانه کارگزاری ثبت اسناد - Backend + PostgreSQL + Redis
+# اجرا:   docker compose up -d --build
+# متغیرها از فایل .env (در صورت وجود) با پیشوند SABT_ قابل تغییرند؛ بقیه پیش‌فرض دارند.
+# نام پروژه ثابت است تا با کانتینرها/ولوم‌های پروژه‌های دیگر (مثلاً پوشه‌های هم‌نام backend) تداخل نکند.
+name: sabt-asnad
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: dockerfile
+    container_name: sabt-backend
+    ports:
+      - "${SABT_API_PORT:-4010}:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # development: کد OTP در پاسخ API هم برگردانده می‌شود (فقط برای تست با درگاه mock)
+      NODE_ENV: ${SABT_NODE_ENV:-development}
+      PORT: 4000
+      JWT_SECRET: ${SABT_JWT_SECRET:-change-me-in-production-please-32chars}
+
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${SABT_DB_NAME:-sabt_asnad}
+      DB_USER: ${SABT_DB_USER:-sabt_admin}
+      DB_PASSWORD: ${SABT_DB_PASSWORD:-sabt_pass_123}
+      DB_SSL: "false"
+      DB_POOL_MAX: 10
+      DB_POOL_MIN: 2
+
+      REDIS_URL: redis://redis:6379
+
+      # درگاه سازمان ثبت: mock (شبیه‌ساز) | live
+      ORG_GATEWAY_MODE: ${SABT_ORG_GATEWAY_MODE:-mock}
+      SMS_PROVIDER: ${SABT_SMS_PROVIDER:-console}
+      REQUIRE_PAYMENT_BEFORE_SUBMIT: ${SABT_REQUIRE_PAYMENT:-true}
+      UPLOAD_DIR: /app/uploads
+      # ملاحظه ۱ ماده ۶: تاریخ راه‌اندازی رسمی سامانه درج ادعا (برای ادعاهای نسخه آزمایشی)
+      CLAIM_SYSTEM_LAUNCH_DATE: ${SABT_CLAIM_SYSTEM_LAUNCH_DATE:-}
+
+      # سناریوهای تست درگاه mock (کدهای ملی جداشده با کاما) - توضیح در README
+      MOCK_DECEASED_NATIONAL_CODES: ${SABT_MOCK_DECEASED:-1000000001}
+      MOCK_UNDERAGE_NATIONAL_CODES: ${SABT_MOCK_UNDERAGE:-}
+      MOCK_SANA_UNREGISTERED: ${SABT_MOCK_SANA_UNREGISTERED:-}
+      MOCK_SHAHKAR_MISMATCH: ${SABT_MOCK_SHAHKAR_MISMATCH:-}
+      MOCK_NOT_HEIR_NATIONAL_CODES: ${SABT_MOCK_NOT_HEIR:-}
+      MOCK_NOT_LEGAL_REP_NATIONAL_CODES: ${SABT_MOCK_NOT_LEGAL_REP:-}
+      MOCK_POSTAL_MISMATCH: ${SABT_MOCK_POSTAL_MISMATCH:-}
+      MOCK_NOT_REGISTRY_OWNER: ${SABT_MOCK_NOT_REGISTRY_OWNER:-}
+      MOCK_GOV_FEE_AMOUNT: ${SABT_MOCK_GOV_FEE_AMOUNT:-0}
+
+      # نقشه‌برداری (سند نقشه - ماده ۱۷)
+      SURVEY_MAX_DISTANCE_M: ${SABT_SURVEY_MAX_DISTANCE_M:-500}
+      SURVEY_PHOTO_REQUIRE_EXIF: ${SABT_SURVEY_PHOTO_REQUIRE_EXIF:-false}
+      MAX_FILE_MB: ${SABT_MAX_FILE_MB:-20}
+
+      # مدیر اولیه (در اولین اجرا ساخته می‌شود)
+      ADMIN_FIRST_NAME: ${SABT_ADMIN_FIRST_NAME:-مدیر}
+      ADMIN_LAST_NAME: ${SABT_ADMIN_LAST_NAME:-سامانه}
+      ADMIN_NATIONAL_CODE: ${SABT_ADMIN_NATIONAL_CODE:-1234567891}
+      ADMIN_PHONE: ${SABT_ADMIN_PHONE:-09120000000}
+      ADMIN_PASSWORD: ${SABT_ADMIN_PASSWORD:-Admin@12345}
+    volumes:
+      - uploads_data:/app/uploads
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    container_name: sabt-postgres
+    environment:
+      POSTGRES_DB: ${SABT_DB_NAME:-sabt_asnad}
+      POSTGRES_USER: ${SABT_DB_USER:-sabt_admin}
+      POSTGRES_PASSWORD: ${SABT_DB_PASSWORD:-sabt_pass_123}
+    ports:
+      - "${SABT_DB_PORT:-5440}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: sabt-redis
+    ports:
+      - "${SABT_REDIS_PORT:-6390}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ابزار مدیریت دیتابیس (اختیاری): docker compose --profile tools up -d
+  pgadmin:
+    image: dpage/pgadmin4
+    profiles: ["tools"]
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: admin123
+    ports:
+      - "5060:80"
+    depends_on:
+      - db
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  uploads_data:
