@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const { DataTypes } = require("sequelize");
 const sequelize = require("../config/database");
 const bcrypt = require("bcryptjs");
@@ -5,6 +6,10 @@ const { ROLES } = require("../config/constants");
 const { isValidNationalCode } = require("../utils/validators");
 
 const OTP_TTL_MS = 2 * 60 * 1000; // ۲ دقیقه
+// هزینه bcrypt (هر واحد = دو برابر زمان). ۱۲ ≈ ۲۰۰ تا ۳۰۰ میلی‌ثانیه
+const BCRYPT_ROUNDS = Math.max(10, parseInt(process.env.BCRYPT_ROUNDS, 10) || 12);
+// هش ساختگی برای مقایسه وقتی کاربر وجود ندارد (یکسان‌سازی زمان پاسخ - جلوگیری از کشف نام کاربری)
+const DUMMY_HASH = bcrypt.hashSync("dummy-password-for-timing", BCRYPT_ROUNDS);
 // کاربران توسط مدیر ساخته می‌شوند؛ ثبت‌نام خودکار با OTP فقط در صورت فعال بودن این متغیر
 const ALLOW_SELF_REGISTER = process.env.ALLOW_SELF_REGISTER === "true";
 
@@ -34,13 +39,13 @@ const User = sequelize.define(
       allowNull: true,
     },
 
-    // ========== کد تأیید موبایل ==========
-    verificationCode: { type: DataTypes.STRING(6), allowNull: true },
+    // ========== کد تأیید موبایل (هش SHA-256، نه مقدار خام) ==========
+    verificationCode: { type: DataTypes.STRING(64), allowNull: true },
     verificationCodeExpires: { type: DataTypes.DATE, allowNull: true },
     isPhoneVerified: { type: DataTypes.BOOLEAN, defaultValue: false },
 
     // ========== کد تأیید ایمیل ==========
-    emailVerificationCode: { type: DataTypes.STRING(6), allowNull: true },
+    emailVerificationCode: { type: DataTypes.STRING(64), allowNull: true },
     emailVerificationCodeExpires: { type: DataTypes.DATE, allowNull: true },
     isEmailVerified: { type: DataTypes.BOOLEAN, defaultValue: false },
 
@@ -99,6 +104,8 @@ const User = sequelize.define(
     },
     accountStatusReason: { type: DataTypes.TEXT, allowNull: true },
     accountStatusDate: { type: DataTypes.DATE, allowNull: true },
+    // حق فراموش شدن: زمان ناشناس‌سازی اطلاعات شخصی
+    erasedAt: { type: DataTypes.DATE, allowNull: true },
 
     // ========== روش احراز هویت ==========
     authMethod: {
@@ -118,7 +125,7 @@ const User = sequelize.define(
           if (name) user.fullName = name;
         }
         if (user.changed("password") && user.password) {
-          user.password = await bcrypt.hash(user.password, 10);
+          user.password = await bcrypt.hash(user.password, BCRYPT_ROUNDS);
         }
       },
     },
@@ -135,105 +142,75 @@ function normalizeEmail(email) {
   return email.toLowerCase().trim();
 }
 
+/** کد ۶ رقمی با مولد تصادفی امن رمزنگاری */
 function generateOtp() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+/** کد یکبارمصرف به صورت هش ذخیره می‌شود (وابسته به شناسه کاربر) */
+const hashOtp = (userId, code) =>
+  crypto.createHmac("sha256", process.env.JWT_SECRET || "otp").update(`${userId}:${code}`).digest("hex");
+
+function otpMatches(userId, code, stored) {
+  if (!stored || !/^\d{6}$/.test(String(code || ""))) return false;
+  const a = Buffer.from(hashOtp(userId, code));
+  const b = Buffer.from(stored);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 // ========== متدهای استاتیک ==========
 
-User.loginOrRegister = async function (phone) {
-  const normalizedPhone = normalizePhone(phone);
-  let user = await this.findOne({ where: { phone: normalizedPhone } });
-
+/**
+ * صدور کد یکبارمصرف ورود. برای جلوگیری از کشف حساب‌ها (Enumeration)،
+ * اگر کاربر وجود نداشته باشد یا فعال نباشد خطا برنمی‌گردد و { user: null } برمی‌گردد؛
+ * کنترلر در هر حال پاسخ یکسان می‌دهد.
+ */
+async function issueOtp(model, where, createData, codeField, expiresField) {
+  let user = await model.findOne({ where });
   if (!user) {
-    if (!ALLOW_SELF_REGISTER) {
-      throw new Error("کاربری با این شماره ثبت نشده است. با مدیر سامانه تماس بگیرید");
-    }
-    user = await this.create({
-      phone: normalizedPhone,
-      authMethod: "phone",
-    });
+    if (!ALLOW_SELF_REGISTER) return { user: null, code: null };
+    user = await model.create(createData);
   }
-
-  if (user.accountStatus !== "active") {
-    throw new Error("حساب شما فعال نیست");
-  }
-
+  if (user.accountStatus !== "active") return { user: null, code: null };
   const code = generateOtp();
   await user.update({
-    verificationCode: code,
-    verificationCodeExpires: new Date(Date.now() + OTP_TTL_MS),
+    [codeField]: hashOtp(user.id, code),
+    [expiresField]: new Date(Date.now() + OTP_TTL_MS),
   });
-
   return { user, code };
+}
+
+User.loginOrRegister = function (phone) {
+  const p = normalizePhone(phone);
+  return issueOtp(this, { phone: p }, { phone: p, authMethod: "phone" }, "verificationCode", "verificationCodeExpires");
 };
 
-User.loginOrRegisterByEmail = async function (email) {
-  const normalizedEmail = normalizeEmail(email);
-  let user = await this.findOne({ where: { email: normalizedEmail } });
-
-  if (!user) {
-    if (!ALLOW_SELF_REGISTER) {
-      throw new Error("کاربری با این ایمیل ثبت نشده است. با مدیر سامانه تماس بگیرید");
-    }
-    user = await this.create({
-      email: normalizedEmail,
-      phone: null,
-      authMethod: "email",
-    });
-  }
-
-  if (user.accountStatus !== "active") {
-    throw new Error("حساب شما فعال نیست");
-  }
-
-  const code = generateOtp();
-  await user.update({
-    emailVerificationCode: code,
-    emailVerificationCodeExpires: new Date(Date.now() + OTP_TTL_MS),
-  });
-
-  return { user, code };
+User.loginOrRegisterByEmail = function (email) {
+  const e = normalizeEmail(email);
+  return issueOtp(this, { email: e }, { email: e, phone: null, authMethod: "email" }, "emailVerificationCode", "emailVerificationCodeExpires");
 };
+
+async function consumeOtp(user, code, codeField, expiresField, verifiedField) {
+  const ok =
+    user &&
+    user.accountStatus === "active" &&
+    user[expiresField] &&
+    user[expiresField] > new Date() &&
+    otpMatches(user.id, code, user[codeField]);
+  if (!ok) throw new Error("کد تأیید نامعتبر یا منقضی شده است");
+  // کد فقط یک بار قابل استفاده است
+  await user.update({ [verifiedField]: true, [codeField]: null, [expiresField]: null });
+  return user;
+}
 
 User.verifyCode = async function (phone, code) {
   const user = await this.findOne({ where: { phone: normalizePhone(phone) } });
-  if (!user) throw new Error("کاربری با این شماره یافت نشد");
-
-  if (
-    !user.verificationCode ||
-    user.verificationCode !== code ||
-    user.verificationCodeExpires < new Date()
-  ) {
-    throw new Error("کد تأیید نامعتبر یا منقضی شده است");
-  }
-
-  await user.update({
-    isPhoneVerified: true,
-    verificationCode: null,
-    verificationCodeExpires: null,
-  });
-  return user;
+  return consumeOtp(user, code, "verificationCode", "verificationCodeExpires", "isPhoneVerified");
 };
 
 User.verifyEmailCode = async function (email, code) {
   const user = await this.findOne({ where: { email: normalizeEmail(email) } });
-  if (!user) throw new Error("کاربری با این ایمیل یافت نشد");
-
-  if (
-    !user.emailVerificationCode ||
-    user.emailVerificationCode !== code ||
-    user.emailVerificationCodeExpires < new Date()
-  ) {
-    throw new Error("کد تأیید نامعتبر یا منقضی شده است");
-  }
-
-  await user.update({
-    isEmailVerified: true,
-    emailVerificationCode: null,
-    emailVerificationCodeExpires: null,
-  });
-  return user;
+  return consumeOtp(user, code, "emailVerificationCode", "emailVerificationCodeExpires", "isEmailVerified");
 };
 
 User.findByPhone = async function (phone) {
@@ -258,9 +235,15 @@ User.normalizePhone = normalizePhone;
 // ========== متدهای نمونه ==========
 
 User.prototype.comparePassword = async function (password) {
-  if (!this.password) return false;
-  return await bcrypt.compare(password, this.password);
+  if (!this.password) {
+    await bcrypt.compare(String(password || ""), DUMMY_HASH); // زمان پاسخ یکسان
+    return false;
+  }
+  return await bcrypt.compare(String(password || ""), this.password);
 };
+
+/** مقایسه ساختگی وقتی کاربر یافت نشد (زمان پاسخ با حالت وجود کاربر یکسان می‌شود) */
+User.dummyCompare = (password) => bcrypt.compare(String(password || ""), DUMMY_HASH);
 
 User.prototype.setPassword = async function (password) {
   this.password = password;

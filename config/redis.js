@@ -1,68 +1,29 @@
+/**
+ * اتصال Redis
+ *   REDIS_URL=redis://:password@host:6379      (با رمز)
+ *   REDIS_URL=rediss://:password@host:6380     (با TLS)
+ */
+require("./env");
 const Redis = require("ioredis");
+const logger = require("../utils/logger");
 
-const REDIS_URL = process.env.REDIS_URL;
-const REDIS_HOST = process.env.REDIS_HOST || "localhost";
-const REDIS_PORT = Number(process.env.REDIS_PORT || 6379);
-
-console.log("REDIS_URL exists:", !!REDIS_URL);
-console.log("REDIS_HOST:", REDIS_HOST);
-console.log("REDIS_PORT:", REDIS_PORT);
-
-const commonOptions = {
-  maxRetriesPerRequest: null,
-  enableReadyCheck: false,
+const options = {
+  maxRetriesPerRequest: 3,
+  enableReadyCheck: true,
   connectTimeout: 10000,
-  lazyConnect: false,
-  retryStrategy: (times) => {
-    if (times > 5) {
-      console.error(`❌ Redis retry failed after ${times} attempts`);
-      return null;
-    }
-    return Math.min(times * 500, 3000);
-  },
+  retryStrategy: (times) => Math.min(times * 500, 5000),
 };
 
-const redis = REDIS_URL
-  ? new Redis(REDIS_URL, commonOptions)
-  : new Redis({ host: REDIS_HOST, port: REDIS_PORT, ...commonOptions });
+const redis = process.env.REDIS_URL
+  ? new Redis(process.env.REDIS_URL, options)
+  : new Redis({
+      host: process.env.REDIS_HOST || "localhost",
+      port: Number(process.env.REDIS_PORT || 6379),
+      password: process.env.REDIS_PASSWORD || undefined,
+      ...options,
+    });
 
-redis.on("connect", () => console.log("🔄 Redis connecting..."));
-redis.on("ready", () => console.log("✅ Redis connected & ready"));
-redis.on("error", (err) => console.warn("⚠️ Redis error:", err.message));
-redis.on("close", () => console.warn("🔌 Redis connection closed"));
+redis.on("ready", () => logger.info("redis ready"));
+redis.on("error", (err) => logger.warn("redis error", { error: err.message }));
 
 module.exports = redis;
-// const Redis = require("ioredis");
-
-// const REDIS_URL = process.env.REDIS_URL;
-// const REDIS_HOST = process.env.REDIS_HOST || "localhost";
-// const REDIS_PORT = Number(process.env.REDIS_PORT || 6379);
-
-// const commonOptions = {
-//   maxRetriesPerRequest: null,
-//   enableReadyCheck: false,
-//   retryStrategy: (times) => {
-//     if (times > 20) {
-//       console.error(`❌ Redis retry failed after ${times} attempts, giving up`);
-//       return null;
-//     }
-//     const delay = Math.min(times * 200, 3000);
-//     console.log(`🔄 Redis retry attempt ${times}, waiting ${delay}ms`);
-//     return delay;
-//   },
-//   reconnectOnError: (err) => {
-//     console.warn("Redis reconnectOnError:", err.message);
-//     return true; // تلاش مجدد برای هر خطایی
-//   },
-// };
-
-// const redis = REDIS_URL
-//   ? new Redis(REDIS_URL, commonOptions)
-//   : new Redis({ host: REDIS_HOST, port: REDIS_PORT, ...commonOptions });
-
-// redis.on("connect", () => console.log("🔄 Redis connecting..."));
-// redis.on("ready", () => console.log("✅ Redis connected & ready"));
-// redis.on("error", (err) => console.warn("⚠️ Redis error:", err.message));
-// redis.on("close", () => console.warn("🔌 Redis connection closed"));
-
-// module.exports = redis;

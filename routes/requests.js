@@ -16,6 +16,21 @@ const { ROLES } = require("../config/constants");
 const ALL = Object.values(ROLES);
 const MANAGERS = [ROLES.ADMIN, ROLES.OPERATOR, ROLES.APPLICANT];
 
+const { limiter } = require("../middleware/rateLimit");
+
+// رمز یکبارمصرف رضایت: حداکثر ۵ تلاش در ۵ دقیقه برای هر درخواست (جلوگیری از حدس رمز)
+const consentVerifyLimit = (type) =>
+  limiter({
+    name: `consent-verify-${type}`,
+    windowSec: 300,
+    max: 5,
+    key: (req) => req.params.id,
+    message: "تعداد تلاش برای ورود رمز رضایت بیش از حد مجاز است؛ ۵ دقیقه بعد رمز جدید درخواست کنید",
+  });
+// ارسال مجدد پیامک رضایت: حداکثر ۳ بار در ۱۰ دقیقه برای هر درخواست
+const consentResendLimit = (type) =>
+  limiter({ name: `consent-resend-${type}`, windowSec: 600, max: 3, key: (req) => req.params.id });
+
 const send = (res, request, extra = {}, status = 200) =>
   res.status(status).json({ success: true, request: engine.serialize(request), ...extra });
 
@@ -75,11 +90,11 @@ function buildRouter(type) {
   });
 
   // رضایت متقاضی
-  router.post("/:id/consent/resend", requireRole(...MANAGERS), async (req, res) => {
+  router.post("/:id/consent/resend", requireRole(...MANAGERS), consentResendLimit(type), async (req, res) => {
     const { request, consent } = await engine.resendConsent(type, req.user, req.params.id);
     send(res, request, { devOtp: consent.devOtp });
   });
-  router.post("/:id/consent/verify", requireRole(...MANAGERS), async (req, res) => {
+  router.post("/:id/consent/verify", requireRole(...MANAGERS), consentVerifyLimit(type), async (req, res) => {
     send(res, await engine.verifyConsent(type, req.user, req.params.id, req.body), {
       message: "رضایت متقاضی تأیید شد و سازمان اجازه ادامه فرایند را صادر کرد",
     });

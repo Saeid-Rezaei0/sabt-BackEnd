@@ -1,14 +1,22 @@
 FROM node:22-alpine
 
+ENV NODE_ENV=production \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false
+
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# --ignore-scripts: اسکریپت‌های نصب پکیج‌های شخص ثالث اجرا نمی‌شوند (امنیت زنجیره تأمین)
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 COPY . .
+# کد برنامه متعلق به root و فقط‌خواندنی برای کاربر اجرا؛ فقط پوشه آپلود قابل نوشتن است
 RUN sed -i 's/\r$//' docker-entrypoint.sh \
-  && mkdir -p uploads \
-  && chown -R node:node /app
+  && rm -f .env .env.* 2>/dev/null; \
+  mkdir -p uploads \
+  && chown -R node:node uploads \
+  && chmod -R a-w /app/config /app/controllers /app/middleware /app/models /app/routes /app/services /app/utils /app/scripts /app/migrations
 
 USER node
 EXPOSE 4000

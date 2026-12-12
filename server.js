@@ -1,44 +1,40 @@
-require("dotenv").config();
+require("./config/env");
 
 const http = require("http");
 const app = require("./app");
 const { sequelize } = require("./models");
 const redis = require("./config/redis");
+const logger = require("./utils/logger");
 
 const server = http.createServer(app);
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 4000;
+
+// محدودیت زمانی اتصال‌ها (در برابر Slowloris و اتصال‌های معلق)
+server.headersTimeout = 20_000;
+server.requestTimeout = 120_000; // آپلود فایل تا ۲۰ مگابایت
+server.keepAliveTimeout = 5_000;
+server.maxHeadersCount = 100;
 
 async function startServer() {
-  // ۱. اتصال دیتابیس
   try {
     await sequelize.authenticate();
-    console.log("✅ Connected to PostgreSQL");
+    logger.info("postgres connected");
   } catch (err) {
-    console.error("❌ PostgreSQL error:", err.message);
+    logger.error("postgres connection failed", { error: err.message });
   }
 
-  // ۲. بررسی Redis
-  try {
-    if (redis.status !== "ready") {
-      await new Promise((resolve) => {
-        redis.once("ready", resolve);
-        setTimeout(resolve, 5000);
-      });
-    }
-    console.log("✅ Redis check done");
-  } catch (err) {
-    console.warn("⚠️ Redis skipped:", err.message);
+  if (redis.status !== "ready") {
+    await new Promise((resolve) => {
+      redis.once("ready", resolve);
+      setTimeout(resolve, 5000);
+    });
   }
 
-  // ۳. راه‌اندازی سرور
-  server.listen(PORT, "0.0.0.0", () => {
-    console.log(`✅ Server running on http://0.0.0.0:${PORT}`);
-  });
+  server.listen(PORT, "0.0.0.0", () => logger.info("server listening", { port: Number(PORT) }));
 }
 
-// ========== Graceful shutdown ==========
 async function shutdown(signal) {
-  console.log(`\n${signal} received, shutting down...`);
+  logger.info("shutting down", { signal });
   server.close(async () => {
     try {
       await sequelize.close();
@@ -54,12 +50,13 @@ async function shutdown(signal) {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
+// پس از خطای پیش‌بینی‌نشده، وضعیت فرایند قابل اعتماد نیست: Log و خروج (داکر دوباره اجرا می‌کند)
 process.on("uncaughtException", (err) => {
-  console.error("🔥 Uncaught Exception:", err);
+  logger.error("uncaught_exception", { error: err.message, stack: err.stack });
+  process.exit(1);
 });
-
 process.on("unhandledRejection", (reason) => {
-  console.error("🔥 Unhandled Rejection:", reason);
+  logger.error("unhandled_rejection", { error: String(reason?.message || reason), stack: reason?.stack });
 });
 
 startServer();

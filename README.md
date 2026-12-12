@@ -12,6 +12,8 @@
 **فناوری‌ها:** Node.js 22 · Express 5 · PostgreSQL 16 (Sequelize) · Redis · Zod · Docker Compose
 
 > 📘 **مستند کامل API برای تیم فرانت‌اند:** [`docs/API.md`](docs/API.md)
+> 🧪 **Swagger UI:** پس از اجرای بک‌اند به مسیر `/api-docs` بروید؛ فایل OpenAPI خام در `/api-docs.json` است.
+> 🧭 **چرخه پرونده و دسترسی نقش‌ها:** [`docs/REQUEST_LIFECYCLE_FA.md`](docs/REQUEST_LIFECYCLE_FA.md)
 
 ---
 
@@ -21,6 +23,7 @@
 - [اجرا بدون داکر](#اجرا-بدون-داکر)
 - [ساختار پروژه](#ساختار-پروژه)
 - [معماری فرایند خدمات](#معماری-فرایند-خدمات)
+- [راهنمای چرخه پرونده و دسترسی نقش‌ها](docs/REQUEST_LIFECYCLE_FA.md)
 - [نقش‌ها و دسترسی‌ها](#نقشها-و-دسترسیها)
 - [خدمت تهیه نقشه ثبتی](#خدمت-تهیه-نقشه-ثبتی)
 - [خدمت درج ادعا](#خدمت-درج-ادعا)
@@ -47,6 +50,8 @@ docker compose down                 # توقف (داده‌ها در volume می
 | سرویس | کانتینر | آدرس روی میزبان |
 |---|---|---|
 | API | `sabt-backend` | http://localhost:4010 |
+| MinIO S3 API | `sabt-minio` | `http://localhost:9000` |
+| MinIO Console | `sabt-minio` | `http://localhost:9001` |
 | PostgreSQL 16 | `sabt-postgres` | `localhost:5440` (کاربر `sabt_admin` / رمز `sabt_pass_123` / دیتابیس `sabt_asnad`) |
 | Redis 7 | `sabt-redis` | `localhost:6390` |
 | pgAdmin (اختیاری) | — | `docker compose --profile tools up -d` → http://localhost:5060 |
@@ -71,6 +76,18 @@ SABT_NODE_ENV=production
 > نام پروژه compose ثابت و برابر `sabt-asnad` است تا با کانتینرها و volumeهای پروژه‌های دیگر که در پوشه‌ای به نام `backend` هستند تداخل نکند.
 
 > **NODE_ENV:** پیش‌فرض compose `development` است تا کدهای OTP (ورود و رضایت) برای تست در پاسخ API هم برگردانده شوند. در محیط عملیاتی `SABT_NODE_ENV=production` بگذارید.
+
+فایل‌های آپلودی در volume پایدار MinIO، داخل bucket `sabt-files` ذخیره می‌شوند. کانتینر `minio-init` bucket و کاربر محدود برنامه را می‌سازد؛ backend از کلیدهای کاربر برنامه استفاده می‌کند و فایل‌ها را با API سازگار با S3 می‌خواند و می‌نویسد. در محیط عملیاتی، رمزهای پیش‌فرض MinIO را در `.env` عوض کنید:
+
+```env
+SABT_MINIO_ROOT_USER=نام-کاربری-مدیر-قوی
+SABT_MINIO_ROOT_PASSWORD=رمز-مدیر-قوی-و-متفاوت
+SABT_MINIO_ACCESS_KEY=نام-کاربری-برنامه
+SABT_MINIO_SECRET_KEY=رمز-برنامه-قوی-و-متفاوت
+SABT_FILE_ENCRYPTION_KEY=۶۴-کاراکتر-hex-ساخته‌شده-با-openssl-rand-hex-32
+```
+
+Console و S3 API فقط روی `127.0.0.1` منتشر می‌شوند. هنگام اجرای backend بیرون Docker، `FILE_STORAGE_DRIVER=minio` و `MINIO_ENDPOINT=http://localhost:9000` را تنظیم کنید؛ اگر از ذخیره‌سازی محلی استفاده می‌کنید، `FILE_STORAGE_DRIVER=local` بگذارید.
 
 ## اجرا بدون داکر
 
@@ -399,7 +416,10 @@ docker compose up -d                     # بازگشت به حالت عادی
 | `SURVEY_PHOTO_REQUIRE_EXIF` | `false` | اگر `true` باشد، مختصات عکس فقط از EXIF پذیرفته می‌شود |
 | `ALLOW_SELF_REGISTER` | `false` | ثبت‌نام آزاد با OTP |
 | `CORS_ORIGIN` | همه | دامنه‌های مجاز فرانت (با کاما) |
-| `UPLOAD_DIR` / `MAX_FILE_MB` | `./uploads` / `20` | ذخیره فایل |
+| `FILE_STORAGE_DRIVER` | `local`؛ در Compose برابر `minio` | مقصد ذخیره فایل |
+| `MINIO_ENDPOINT` / `MINIO_BUCKET` | — / `sabt-files` | نشانی S3 و bucket |
+| `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | — | اعتبارنامه محدود backend |
+| `UPLOAD_DIR` / `MAX_FILE_MB` | `./uploads` / `20` | فضای موقت آپلود / بیشینه اندازه فایل |
 
 ---
 

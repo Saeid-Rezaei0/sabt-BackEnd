@@ -10,21 +10,11 @@
 const { ExchangeLog } = require("../../models");
 const mock = require("./mockGateway");
 const live = require("./liveGateway");
+const { redact: mask } = require("../../utils/redact");
+const logger = require("../../utils/logger");
 
 const MODE = process.env.ORG_GATEWAY_MODE === "live" ? "live" : "mock";
 const impl = MODE === "live" ? live : mock;
-
-const SENSITIVE_KEYS = ["otp", "password", "code"];
-
-function mask(obj) {
-  if (!obj || typeof obj !== "object") return obj;
-  if (Array.isArray(obj)) return obj.map(mask);
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    out[k] = SENSITIVE_KEYS.includes(k) ? "***" : mask(v);
-  }
-  return out;
-}
 
 /**
  * @param {string} operation نام عملیات
@@ -55,7 +45,7 @@ async function call(operation, ctx, body) {
       success: !error,
       errorMessage: error?.message || null,
       durationMs: Date.now() - started,
-    }).catch((e) => console.error("ExchangeLog write failed:", e.message));
+    }).catch((e) => logger.error("exchange_log_write_failed", { operation, error: e.message }));
   }
 }
 

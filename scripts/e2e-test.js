@@ -1,4 +1,4 @@
-/**
+﻿/**
  * تست end-to-end سه خدمت (نقشه ← ادعا ← گواهی اقدام) روی سرور در حال اجرا
  *   node scripts/e2e-test.js [baseUrl]                 (پیش‌فرض http://localhost:4010)
  *   E2E_GOV_FEE=1 node scripts/e2e-test.js             (وقتی سرور با MOCK_GOV_FEE_AMOUNT>0 اجرا شده)
@@ -6,7 +6,11 @@
  * ⚠️ کاربر، درخواست و تعرفه واقعی در دیتابیس می‌سازد؛ فقط روی محیط توسعه اجرا شود.
  */
 const BASE = process.argv[2] || "http://localhost:4010";
-const ADMIN = { username: process.env.ADMIN_PHONE || "09120000000", password: process.env.ADMIN_PASSWORD || "Admin@12345" };
+require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") });
+const ADMIN = {
+  username: process.env.ADMIN_PHONE || process.env.SABT_ADMIN_PHONE || "09120000000",
+  password: process.env.ADMIN_PASSWORD || process.env.SABT_ADMIN_PASSWORD || "Admin@12345",
+};
 const GOV_FEE_MODE = process.env.E2E_GOV_FEE === "1";
 
 let passed = 0;
@@ -51,7 +55,9 @@ async function api(session, method, path, body, isForm) {
 }
 
 async function login(username, password) {
-  const r = await api(null, "POST", "/api/auth/login", { username, password });
+  let r = await api(null, "POST", "/api/auth/login", { username, password });
+  // احراز دومرحله‌ای (مدیر): کد در development با devCode برمی‌گردد
+  if (r.mfaRequired) r = await api(null, "POST", "/api/auth/mfa/verify", { mfaToken: r.mfaToken, code: r.devCode });
   if (!r.success) throw new Error(`login failed for ${username}: ${JSON.stringify(r)}`);
   return { token: r.token, sessionToken: r.sessionToken, user: r.user };
 }
@@ -68,6 +74,11 @@ async function upload(session, kind, extra = {}, { type = "image/png", name = "f
   return api(session, "POST", "/api/files", form, true);
 }
 const uploadId = async (...a) => (await upload(...a)).file?.id;
+async function downloadFile(session, id) {
+  const headers = { Authorization: `Bearer ${session.token}`, "x-session-token": session.sessionToken };
+  const res = await fetch(`${BASE}/api/files/${id}`, { headers });
+  return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+}
 
 // ============================================================
 
@@ -187,7 +198,8 @@ async function main() {
     photos.push(await uploadId(surveyor, "survey_photo", { lat: LOC.lat + dl, lng: LOC.lng + dg }));
   }
   const farPhoto = await uploadId(surveyor, "survey_photo", { lat: 35.8, lng: 51.4 });
-  const mapFile = await uploadId(surveyor, "map_file", {}, { type: "application/json", name: "map.geojson", data: Buffer.from('{"type":"FeatureCollection","features":[]}') });
+  const mapGeoJSON = Buffer.from('{"type":"FeatureCollection","features":[]}');
+  const mapFile = await uploadId(surveyor, "map_file", {}, { type: "application/json", name: "map.geojson", data: mapGeoJSON });
   check("آپلود ۴ عکس با موقعیت + فایل نقشه", photos.every(Boolean) && !!mapFile && !!farPhoto);
   const descriptiveInfo = { area: 118.5, floors: 4, unit: 2, boundaries: { north: "خیابان", south: "پلاک ۳" } };
 
@@ -219,8 +231,8 @@ async function main() {
 
   const applicant2Session = await login(A2.phone, A2.password);
   const strangerSession = await login(people.stranger.phone, people.stranger.password);
-  const dl1 = await api(applicant2Session, "GET", `/api/files/${mapFile}`);
-  check("ماده ۱۹: شخص دارای دسترسی (ماده ۷) فایل نقشه را دریافت می‌کند", dl1.status === 200);
+  const dl1 = await downloadFile(applicant2Session, mapFile);
+  check("MinIO: آپلود و دریافت فایل نقشه بدون تغییر محتوا", dl1.status === 200 && dl1.body.equals(mapGeoJSON), { status: dl1.status, size: dl1.body.length });
   const dl2 = await api(strangerSession, "GET", `/api/files/${mapFile}`);
   check("شخص بدون دسترسی فایل نقشه را دریافت نمی‌کند (403)", dl2.status === 403);
 
@@ -406,7 +418,7 @@ async function main() {
   // ==================== متقاضی و ناظر ====================
   console.log("\n📱 متقاضی و ناظر سازمان");
   r = await api(null, "POST", "/api/auth/send-code", { phone: rndPhone() });
-  check("ورود OTP شماره ثبت‌نشده → 400", r.status === 400, r);
+  check("ورود OTP شماره ثبت‌نشده → پاسخ یکسان بدون کد (ضد Enumeration)", r.status === 200 && !r.code, r);
   r = await api(null, "POST", "/api/auth/send-code", { phone: A.phone });
   r = await api(null, "POST", "/api/auth/verify", { phone: A.phone, code: r.code });
   check("ورود متقاضی با OTP", r.success && r.user.role === "applicant", r);
@@ -422,6 +434,53 @@ async function main() {
   check("ماده ۴: Log تبادل با سازمان", r.items?.some((l) => l.operation === "registerClaim") && r.items.some((l) => l.operation === "getMap"), r.items?.map((l) => l.operation));
   check("رمز یکبارمصرف در Log ماسک شده", r.items?.filter((l) => l.operation === "verifyConsent").every((l) => l.requestBody.otp === "***"));
   check("متقاضی به Log دسترسی ندارد", (await api(appOtp, "GET", "/api/logs/exchange")).status === 403);
+
+  // ==================== داده‌های اولیه (اشخاص) ====================
+  console.log("\n👥 داده‌های اولیه");
+  const pNc = newNC();
+  r = await api(op, "POST", "/api/people", { personType: "natural", fullName: "شخص آزمایشی", nationalCode: pNc, mobile: "09121112233", birthDate: "1990-05-01" });
+  check("ثبت شخص در داده‌های اولیه", r.status === 201 && r.person?.id, r);
+  const personId = r.person?.id;
+  check("کد ملی تکراری → خطا", [400, 409].includes((await api(op, "POST", "/api/people", { fullName: "تکراری", nationalCode: pNc })).status));
+  r = await api(op, "POST", "/api/people", { fullName: "x", nationalCode: "123" });
+  check("اعتبارسنجی فارسی (کد ملی نامعتبر)", r.status === 400 && r.errors?.some((e) => e.field === "nationalCode"), r);
+  r = await api(op, "PUT", `/api/people/${personId}`, { personType: "natural", fullName: "شخص ویرایش‌شده", nationalCode: pNc, mobile: "09121112244" });
+  check("ویرایش شخص", r.status === 200 && r.person?.mobile === "09121112244", r);
+  r = await api(op, "GET", `/api/people?search=${encodeURIComponent("ویرایش")}`);
+  check("جستجو و صفحه‌بندی اشخاص", r.items?.some((p) => p.id === personId) && r.pagination?.total >= 1, r);
+  check("متقاضی به داده‌های اولیه دسترسی ندارد", (await api(appOtp, "GET", "/api/people")).status === 403);
+  check("حذف شخص", (await api(op, "DELETE", `/api/people/${personId}`)).status === 200);
+
+  // ==================== امنیت ====================
+  console.log("\n🔐 امنیت");
+  const h = await fetch(BASE + "/health");
+  check("هدرهای امنیتی (CSP، X-Frame-Options، nosniff، no-store)",
+    h.headers.get("content-security-policy")?.includes("default-src 'none'") && h.headers.get("x-frame-options") === "DENY" &&
+    h.headers.get("x-content-type-options") === "nosniff" && h.headers.get("cache-control") === "no-store");
+  const cors = await fetch(BASE + "/health", { headers: { Origin: "https://evil.example" } });
+  check("CORS: دامنه غیرمجاز پذیرفته نمی‌شود", !cors.headers.get("access-control-allow-origin"));
+  const noneJwt = Buffer.from('{"alg":"none"}').toString("base64url") + "." + Buffer.from(`{"sub":"1","sid":1}`).toString("base64url") + ".";
+  check("JWT با alg=none رد می‌شود", (await api({ token: noneJwt, sessionToken: appOtp.sessionToken }, "GET", "/api/auth/me")).status === 401);
+  r = await upload(op, "claim_document", {}, { type: "image/png", name: "x.png", data: Buffer.from("<script>alert(1)</script>") });
+  check("فایل با محتوای جعلی (magic bytes) رد می‌شود", r.status === 400, r);
+  const ref = await api(null, "POST", "/api/auth/refresh-token", { sessionToken: appOtp.sessionToken });
+  check("چرخش توکن نشست", ref.success && ref.sessionToken && ref.sessionToken !== appOtp.sessionToken, ref);
+  await new Promise((res) => setTimeout(res, 16000));
+  r = await api(null, "POST", "/api/auth/refresh-token", { sessionToken: appOtp.sessionToken });
+  check("استفاده مجدد از توکن قدیمی → 401 و ابطال همه نشست‌ها", r.status === 401, r);
+  r = await api({ token: ref.token, sessionToken: ref.sessionToken }, "GET", "/api/auth/me");
+  check("نشست جدید هم باطل شده است", r.status === 401, { status: r.status, message: r.message });
+  for (let i = 0; i < 5; i++) await api(null, "POST", "/api/auth/login", { username: people.stranger.phone, password: "wrong-pass-1" });
+  r = await api(null, "POST", "/api/auth/login", { username: people.stranger.phone, password: people.stranger.password });
+  check("قفل حساب پس از ۵ تلاش ناموفق → 429", r.status === 429, r);
+  r = await api(auditor, "GET", "/api/logs/security?event=auth.");
+  check("Log امنیتی رویدادهای ورود را دارد", r.items?.some((e) => e.event === "auth.lockout") && r.items.some((e) => e.event === "auth.refresh.reuse_detected"), r.items?.map((e) => e.event).slice(0, 10));
+  r = await api(auditor, "GET", "/api/logs/security/verify");
+  check("زنجیره هش Log امنیتی سالم است", r.valid === true, r);
+  r = await api(admin, "POST", `/api/admin/users/${people.stranger.id || (await api(admin, "GET", `/api/admin/users?search=${people.stranger.nationalCode}`)).items[0].id}/erase`, { confirm: true });
+  check("حق فراموش شدن: حذف دائمی اطلاعات شخصی", r.success, r);
+  r = await api(admin, "POST", "/api/admin/users", { ...people.stranger, nationalCode: newNC(), phone: rndPhone(), email: null, password: "12345678" });
+  check("رمز ضعیف رد می‌شود", r.status === 400, r);
 
   console.log(`\n${failed ? "❌" : "✅"} ${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);

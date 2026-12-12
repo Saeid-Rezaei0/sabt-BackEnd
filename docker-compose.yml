@@ -1,8 +1,15 @@
-# سامانه کارگزاری ثبت اسناد - Backend + PostgreSQL + Redis
+# سامانه کارگزاری ثبت اسناد - Backend + PostgreSQL + Redis + MinIO
 # اجرا:   docker compose up -d --build
 # متغیرها از فایل .env (در صورت وجود) با پیشوند SABT_ قابل تغییرند؛ بقیه پیش‌فرض دارند.
+# مقادیر پیش‌فرض فقط برای توسعه‌اند؛ در NODE_ENV=production سرور با رمزهای پیش‌فرض اجرا نمی‌شود.
 # نام پروژه ثابت است تا با کانتینرها/ولوم‌های پروژه‌های دیگر (مثلاً پوشه‌های هم‌نام backend) تداخل نکند.
 name: sabt-asnad
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
 
 services:
   backend:
@@ -10,35 +17,66 @@ services:
       context: .
       dockerfile: dockerfile
     container_name: sabt-backend
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
     ports:
-      - "${SABT_API_PORT:-4010}:4000"
+      - "${SABT_API_BIND:-0.0.0.0}:${SABT_API_PORT:-4010}:4000"
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
     environment:
-      # development: کد OTP در پاسخ API هم برگردانده می‌شود (فقط برای تست با درگاه mock)
+      # development: کدهای OTP در پاسخ API هم برگردانده می‌شوند (فقط برای تست با درگاه mock)
       NODE_ENV: ${SABT_NODE_ENV:-development}
       PORT: 4000
+      HOME: /tmp
       JWT_SECRET: ${SABT_JWT_SECRET:-change-me-in-production-please-32chars}
+      JWT_ACCESS_TTL_SEC: ${SABT_JWT_ACCESS_TTL_SEC:-900}
+      MFA_ROLES: ${SABT_MFA_ROLES:-admin}
+      CORS_ORIGIN: ${SABT_CORS_ORIGIN:-}
+      # فقط پشت reverse proxy مقدار بدهید (مثلاً 1)
+      TRUST_PROXY: ${SABT_TRUST_PROXY:-}
+      # رمزنگاری فایل‌ها در حالت سکون (۶۴ کاراکتر hex). تولید: openssl rand -hex 32
+      FILE_ENCRYPTION_KEY: ${SABT_FILE_ENCRYPTION_KEY:-}
 
       DB_HOST: db
       DB_PORT: 5432
       DB_NAME: ${SABT_DB_NAME:-sabt_asnad}
+      # حساب مالک: فقط برای migration ها
       DB_USER: ${SABT_DB_USER:-sabt_admin}
       DB_PASSWORD: ${SABT_DB_PASSWORD:-sabt_pass_123}
-      DB_SSL: "false"
+      # حساب محدود برنامه (اصل حداقل دسترسی)
+      DB_APP_USER: ${SABT_DB_APP_USER:-sabt_app}
+      DB_APP_PASSWORD: ${SABT_DB_APP_PASSWORD:-sabt_app_pass_123}
+      DB_SSL: ${SABT_DB_SSL:-false}
       DB_POOL_MAX: 10
       DB_POOL_MIN: 2
 
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://:${SABT_REDIS_PASSWORD:-sabt_redis_pass_123}@redis:6379
+
+      # محدودیت نرخ (پیش‌فرض‌های کد برای محیط عملیاتی سخت‌گیرانه‌ترند)
+      RATE_LIMIT_GLOBAL_PER_MIN: ${SABT_RATE_LIMIT_GLOBAL_PER_MIN:-600}
+      RATE_LIMIT_AUTH_PER_MIN: ${SABT_RATE_LIMIT_AUTH_PER_MIN:-30}
+      IP_BAN_THRESHOLD: ${SABT_IP_BAN_THRESHOLD:-30}
+      IP_BAN_MINUTES: ${SABT_IP_BAN_MINUTES:-60}
+      IP_ALLOWLIST: ${SABT_IP_ALLOWLIST:-}
 
       # درگاه سازمان ثبت: mock (شبیه‌ساز) | live
       ORG_GATEWAY_MODE: ${SABT_ORG_GATEWAY_MODE:-mock}
       SMS_PROVIDER: ${SABT_SMS_PROVIDER:-console}
       REQUIRE_PAYMENT_BEFORE_SUBMIT: ${SABT_REQUIRE_PAYMENT:-true}
       UPLOAD_DIR: /app/uploads
+      FILE_STORAGE_DRIVER: ${SABT_FILE_STORAGE_DRIVER:-minio}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_BUCKET: sabt-files
+      MINIO_REGION: us-east-1
+      MINIO_ACCESS_KEY: ${SABT_MINIO_ACCESS_KEY:-sabt-app}
+      MINIO_SECRET_KEY: ${SABT_MINIO_SECRET_KEY:-sabt-app-secret-change-in-production}
       # ملاحظه ۱ ماده ۶: تاریخ راه‌اندازی رسمی سامانه درج ادعا (برای ادعاهای نسخه آزمایشی)
       CLAIM_SYSTEM_LAUNCH_DATE: ${SABT_CLAIM_SYSTEM_LAUNCH_DATE:-}
 
@@ -68,15 +106,55 @@ services:
       - uploads_data:/app/uploads
     restart: unless-stopped
 
+  minio:
+    # Upstream published a security-fixed server release on 2025-10-15; use the
+    # community-built image for that exact source tag (upstream no longer publishes images).
+    image: ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z
+    container_name: sabt-minio
+    security_opt:
+      - no-new-privileges:true
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${SABT_MINIO_ROOT_USER:-sabt-minio-admin}
+      MINIO_ROOT_PASSWORD: ${SABT_MINIO_ROOT_PASSWORD:-minio-root-change-in-production}
+    # Console and S3 ports are local to this machine; the backend uses the Docker network.
+    ports:
+      - "127.0.0.1:${SABT_MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${SABT_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+
+  minio-init:
+    image: ghcr.io/projekt-manager-org/mc:RELEASE.2025-08-13T08-35-41Z
+    container_name: sabt-minio-init
+    depends_on:
+      - minio
+    environment:
+      NODE_ENV: ${SABT_NODE_ENV:-development}
+      MINIO_ROOT_USER: ${SABT_MINIO_ROOT_USER:-sabt-minio-admin}
+      MINIO_ROOT_PASSWORD: ${SABT_MINIO_ROOT_PASSWORD:-minio-root-change-in-production}
+      MINIO_ACCESS_KEY: ${SABT_MINIO_ACCESS_KEY:-sabt-app}
+      MINIO_SECRET_KEY: ${SABT_MINIO_SECRET_KEY:-sabt-app-secret-change-in-production}
+    entrypoint: ["/bin/sh", "/init-minio.sh"]
+    volumes:
+      - ./minio/sabt-files-policy.json:/policy.json:ro
+      - ./minio/init-minio.sh:/init-minio.sh:ro
+    restart: "no"
+
   db:
     image: postgres:16-alpine
     container_name: sabt-postgres
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: ${SABT_DB_NAME:-sabt_asnad}
       POSTGRES_USER: ${SABT_DB_USER:-sabt_admin}
       POSTGRES_PASSWORD: ${SABT_DB_PASSWORD:-sabt_pass_123}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    # فقط از روی همین سیستم قابل دسترسی است (نه از شبکه)
     ports:
-      - "${SABT_DB_PORT:-5440}:5432"
+      - "127.0.0.1:${SABT_DB_PORT:-5440}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -89,8 +167,32 @@ services:
   redis:
     image: redis:7-alpine
     container_name: sabt-redis
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - redis-server
+      - --requirepass
+      - ${SABT_REDIS_PASSWORD:-sabt_redis_pass_123}
+      - --appendonly
+      - "yes"
+      - --protected-mode
+      - "yes"
+      - --rename-command
+      - FLUSHALL
+      - ""
+      - --rename-command
+      - FLUSHDB
+      - ""
+      - --rename-command
+      - CONFIG
+      - ""
+      - --rename-command
+      - DEBUG
+      - ""
+    environment:
+      REDISCLI_AUTH: ${SABT_REDIS_PASSWORD:-sabt_redis_pass_123}
     ports:
-      - "${SABT_REDIS_PORT:-6390}:6379"
+      - "127.0.0.1:${SABT_REDIS_PORT:-6390}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -105,10 +207,10 @@ services:
     image: dpage/pgadmin4
     profiles: ["tools"]
     environment:
-      PGADMIN_DEFAULT_EMAIL: admin@admin.com
-      PGADMIN_DEFAULT_PASSWORD: admin123
+      PGADMIN_DEFAULT_EMAIL: ${SABT_PGADMIN_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${SABT_PGADMIN_PASSWORD:-change-me-pgadmin}
     ports:
-      - "5060:80"
+      - "127.0.0.1:5060:80"
     depends_on:
       - db
     restart: unless-stopped
@@ -117,3 +219,4 @@ volumes:
   postgres_data:
   redis_data:
   uploads_data:
+  minio_data:

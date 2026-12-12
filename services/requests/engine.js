@@ -609,7 +609,7 @@ async function getById(type, user, id) {
 }
 
 async function list(type, user, query = {}) {
-  const page = Math.max(1, parseInt(query.page) || 1);
+  const page = Math.min(10000, Math.max(1, parseInt(query.page) || 1));
   const pageSize = Math.min(100, Math.max(1, parseInt(query.pageSize) || 20));
   const and = [{ type }];
 
@@ -627,9 +627,11 @@ async function list(type, user, query = {}) {
     and.push({ surveyorUserId: user.id });
   }
 
-  if (query.status) and.push({ status: String(query.status).split(",") });
+  if (query.status) and.push({ status: String(query.status).split(",").slice(0, 20) });
   if (query.search) {
-    const s = `%${String(query.search).trim()}%`;
+    // escape کاراکترهای ویژه LIKE؛ مقدار به صورت پارامتری به دیتابیس می‌رود
+    const term = String(query.search).trim().slice(0, 100).replace(/[\\%_]/g, (c) => `\\${c}`);
+    const s = `%${term}%`;
     and.push({
       [Op.or]: [
         { requestNumber: { [Op.iLike]: s } },

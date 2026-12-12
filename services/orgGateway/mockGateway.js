@@ -21,17 +21,16 @@
  *   MOCK_GOV_FEE_AMOUNT                 مبلغ حقوق دولتی درج ادعا (۰ = ندارد)
  */
 const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
 
 const redis = require("../../config/redis");
 const { sendSms } = require("../smsService");
 const { User, ServiceRequest, RequestFile } = require("../../models");
 const { SERVICE_PREFIX, SERVICE_TYPES, STATUS } = require("../../config/constants");
-const { UPLOAD_DIR } = require("../fileService");
+const { writeBuffer } = require("../fileService");
 
 const CONSENT_TTL_SEC = 5 * 60;
-const IS_DEV = process.env.NODE_ENV !== "production";
+// رمز رضایت فقط در development در پاسخ API برگردانده می‌شود
+const IS_DEV = process.env.NODE_ENV === "development";
 
 const listEnv = (name) =>
   (process.env[name] || "")
@@ -59,8 +58,6 @@ async function notifyCompletion(mobile, serviceLabel, trackingCode) {
  * (درج کلید خارجی به ردیفِ قفل‌شده از بیرون تراکنش باعث بن‌بست می‌شد).
  */
 async function createClaimCertificate(info, trackingCode) {
-  const dir = path.join(UPLOAD_DIR, "certificates");
-  fs.mkdirSync(dir, { recursive: true });
   const content = JSON.stringify(
     {
       title: "گواهی درج ادعا موضوع ماده ۱۰ قانون (شبیه‌سازی)",
@@ -74,8 +71,7 @@ async function createClaimCertificate(info, trackingCode) {
     null,
     2,
   );
-  const name = `${trackingCode}.json`;
-  fs.writeFileSync(path.join(dir, name), content);
+  const storagePath = await writeBuffer("certificates", trackingCode, Buffer.from(content));
   const file = await RequestFile.create({
     requestId: null,
     uploadedById: info.createdById,
@@ -83,7 +79,7 @@ async function createClaimCertificate(info, trackingCode) {
     originalName: `گواهی-درج-ادعا-${trackingCode}.json`,
     mimeType: "application/json",
     size: Buffer.byteLength(content),
-    storagePath: path.join("certificates", name),
+    storagePath,
     sha256: hash(content),
   });
   return file.id;

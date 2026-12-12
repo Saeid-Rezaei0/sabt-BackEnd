@@ -8,8 +8,12 @@ const RequestEvent = require("./RequestEvent");
 const ExchangeLog = require("./ExchangeLog");
 const ServiceTariff = require("./ServiceTariff");
 const Payment = require("./Payment");
+const SecurityEvent = require("./SecurityEvent");
+const Person = require("./Person");
 
 const db = {
+  SecurityEvent,
+  Person,
   sequelize,
   Sequelize: require("sequelize"),
   User,

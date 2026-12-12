@@ -20,6 +20,7 @@ router.patch("/users/:id", users.update);
 router.patch("/users/:id/status", users.setStatus);
 router.post("/users/:id/reset-password", users.resetPassword);
 router.delete("/users/:id", users.remove);
+router.post("/users/:id/erase", users.erase); // حق فراموش شدن (حذف دائمی اطلاعات شخصی)
 
 // ========== تعرفه خدمات (ماده ۱۱) ==========
 const tariffSchema = z.object({
@@ -45,7 +46,12 @@ router.patch("/tariffs/:serviceType", async (req, res) => {
   if (!r.success) {
     throw badRequest("اطلاعات نامعتبر", r.error.issues.map((i) => ({ field: i.path.join("."), message: i.message })));
   }
+  const before = { orgMaxAmount: tariff.orgMaxAmount, amount: tariff.amount, expertReviewFee: tariff.expertReviewFee };
   await tariff.update(r.data);
+  require("../services/securityLog").record("admin.tariff.updated", {
+    req,
+    details: { serviceType: tariff.serviceType, before, after: r.data },
+  });
   res.json({ success: true, tariff });
 });
 
