@@ -20,7 +20,7 @@ const stage1 = c.stage1Schema(
     postalCode: c.postalCode, // ماده ۶ ردیف ۶: کد پستی متقاضی
     // ماده ۶ ردیف ۷: اعلام اطلاع متقاضی از مفاد تبصره ۵ ماده ۱۰ قانون
     informedOfNote5: z.literal(true, {
-      errorMap: () => ({ message: "متقاضی باید از مفاد تبصره ۵ ماده ۱۰ قانون مطلع باشد" }),
+      errorMap: () => ({ message: "متقاضی باید از مفاد تبصره مذکور مطلع باشد." }),
     }),
     mapTrackingCode: c.text(64), // ماده ۶ ردیف ۸: کد رهگیری نقشه
     claimType: c.enumOf(BASE_INFO.claimTypes, "نوع ادعا"), // ماده ۶ ردیف ۹
@@ -111,7 +111,7 @@ const ownership = z
       ctx.addIssue({
         code: "custom",
         path: [hasTotal ? "partShares" : "totalShares"],
-        message: "تعداد سهم کل و تعداد سهم جزء باید با هم ارسال شوند",
+        message: hasTotal ? "در صورتی که «تعداد سهم کل» اخذ شده باشد، این قلم اطلاعاتی اجباری است." : "در صورتی که «تعداد سهم جزء» اخذ شده باشد، این قلم اطلاعاتی اجباری است.",
       });
     }
     if (hasTotal && hasPart) {
@@ -122,7 +122,7 @@ const ownership = z
         ctx.addIssue({
           code: "custom",
           path: ["shareText"],
-          message: "در صورتی که تعداد سهم کل و جزء اخذ شده باشد، متن سهم نباید ارسال شود",
+          message: "در صورتی که «تعداد سهم کل» و «تعداد سهم جزء» اخذ شده باشد، این قلم اطلاعاتی نباید ارسال شود.",
         });
       }
     }
@@ -130,7 +130,7 @@ const ownership = z
       ctx.addIssue({
         code: "custom",
         path: ["shareText"],
-        message: "در صورتی که تعداد سهم کل و جزء اخذ نشده باشد، متن سهم الزامی است (تبصره ۱ ماده ۱۸)",
+        message: "تبصره ۱- در صورتی که «تعداد سهم کل» و «تعداد سهم جزء» اخذ نشده باشد، باید قلم اطلاعاتی متن سهم به سازمان ارسال شود.",
       });
     }
     if (v.othersHaveEasement) {
@@ -171,7 +171,7 @@ const usufruct = z
         ctx.addIssue({ code: "custom", path: ["raqabi"], message: "مبدأ و انقضای زمانی حق انتفاع الزامی است (تبصره ۲ ماده ۲۰)" });
       } else {
         if (new Date(v.raqabi.endDate) <= new Date()) {
-          ctx.addIssue({ code: "custom", path: ["raqabi", "endDate"], message: "تاریخ انقضا نباید منقضی شده باشد" });
+          ctx.addIssue({ code: "custom", path: ["raqabi", "endDate"], message: "تاریخ نباید منقضی شده باشد." });
         }
         if (new Date(v.raqabi.endDate) <= new Date(v.raqabi.startDate)) {
           ctx.addIssue({ code: "custom", path: ["raqabi", "endDate"], message: "تاریخ انقضا باید بعد از مبدأ باشد" });
@@ -194,10 +194,10 @@ const benefitsOwnership = z
     const minEnd = new Date(v.startDate);
     minEnd.setFullYear(minEnd.getFullYear() + RULES.BENEFITS_MIN_YEARS);
     if (new Date(v.endDate) <= minEnd) {
-      ctx.addIssue({ code: "custom", path: ["endDate"], message: "فاصله بین انقضا و مبدأ زمانی مالکیت باید بیش از دو سال باشد" });
+      ctx.addIssue({ code: "custom", path: ["endDate"], message: "فاصله بین انقضا و مبدأ زمانی مالکیت باید بیش از دو سال باشد و تاریخ نباید منقضی شده باشد." });
     }
     if (new Date(v.endDate) <= new Date()) {
-      ctx.addIssue({ code: "custom", path: ["endDate"], message: "تاریخ انقضا نباید منقضی شده باشد" });
+      ctx.addIssue({ code: "custom", path: ["endDate"], message: "فاصله بین انقضا و مبدأ زمانی مالکیت باید بیش از دو سال باشد و تاریخ نباید منقضی شده باشد." });
     }
   });
 
@@ -205,7 +205,7 @@ const benefitsOwnership = z
 const stage3 = (claimType) =>
   z.object({
     // ماده ۱۵: آیا نقشه مورد تأیید متقاضی است؟
-    mapApproved: z.literal(true, { errorMap: () => ({ message: "نقشه باید مورد تأیید متقاضی باشد (ماده ۱۵)" }) }),
+    mapApproved: z.literal(true, { errorMap: () => ({ message: "نقشه باید مورد تأیید متقاضی باشد." }) }),
     // ماده ۱۶
     property: z.object({
       propertyType: c.enumOf(BASE_INFO.propertyTypes, "نوع ملک"),

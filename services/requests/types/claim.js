@@ -13,6 +13,8 @@ const schemas = require("../schemas/claim");
 const { SERVICE_TYPES, SERVICE_LABELS, STATUS, ROLES } = require("../../../config/constants");
 const { HttpError, forbidden, conflict } = require("../../../utils/httpError");
 
+const MOCK = require("../../simulator").MODE === "mock";
+
 const TYPE = SERVICE_TYPES.CLAIM;
 const h = engine.helpers;
 
@@ -48,16 +50,22 @@ const def = {
       nationalCode: request.applicantNationalCode,
       postalCode: s1.postalCode,
     });
-    if (!postal.match) err("postalCode", "کد پستی باید با املاک و اسکان متقاضی منطبق باشد");
+    if (!postal.match) err("postalCode", "باید با املاک و اسکان متقاضی منطبق باشد");
 
     // ماده ۶ ردیف ۸: متقاضی باید جواز دسترسی به این نقشه را در سامانه مانا داشته باشد
-    const map = await h.gateway.call("getMap", c, { trackingCode: s1.mapTrackingCode });
+    // در شبیه‌سازی، هر کد رهگیری نقشه‌ای یافت می‌شود و متعلق به مدعی است (پاسخ مثبت)
+    const map = await h.gateway.call("getMap", c, { trackingCode: s1.mapTrackingCode, ...(MOCK ? { mockOwner: claimant } : {}) });
     if (!map.found) {
-      err("mapTrackingCode", "نقشه‌ای با این کد رهگیری یافت نشد");
+      err(
+        "mapTrackingCode",
+        MOCK
+          ? `نقشه‌ای با این کد رهگیری یافت نشد (حالت شبیه‌سازی: کد رهگیری آزمایشی به شکل MAP-<کد ملی متقاضی> است، مثلاً MAP-${request.applicantNationalCode}، یا کد رهگیری یک نقشه تکمیل‌شده در همین سامانه)`
+          : "نقشه‌ای با این کد رهگیری یافت نشد"
+      );
     } else {
       const allowed = new Set([map.ownerNationalCode, map.principalNationalCode, ...(map.accessList || [])]);
       if (!allowed.has(request.applicantNationalCode) && !allowed.has(claimant)) {
-        err("mapTrackingCode", "متقاضی باید جواز دسترسی به این نقشه را در سامانه مانا داشته باشد");
+        err("mapTrackingCode", "متقاضی باید جواز دسترسی به این نقشه را در سامانه مانا داشته باشد.");
       }
     }
 
@@ -69,15 +77,15 @@ const def = {
           nationalCode: claimant,
           registry: s1.easement.registry,
         });
-        if (!own.isOwner) err("easement.registry", "مدعی باید مالک رسمی ملک با این مشخصات ثبتی باشد");
+        if (!own.isOwner) err("easement.registry", "مدعی باید مالک رسمی ملک با این مشخصات ثبتی باشد.");
       } else {
         // تبصره ۲: کد رهگیری ادعای ملک صاحب حق باید متعلق به مدعی باشد
-        const dominant = await h.gateway.call("getClaim", c, { trackingCode: s1.easement.dominantClaimTrackingCode });
+        const dominant = await h.gateway.call("getClaim", c, { trackingCode: s1.easement.dominantClaimTrackingCode, ...(MOCK ? { mockClaimant: claimant } : {}) });
         if (!dominant.found) {
           err("easement.dominantClaimTrackingCode", "ادعایی با این کد رهگیری یافت نشد");
         } else {
           if (dominant.claimantNationalCode !== claimant) {
-            err("easement.dominantClaimTrackingCode", "این کد رهگیری باید متعلق به مدعی باشد");
+            err("easement.dominantClaimTrackingCode", "این کد رهگیری باید متعلق به مدعی باشد.");
           }
           if (!DOMINANT_CLAIM_TYPES.includes(dominant.claimType)) {
             err("easement.dominantClaimTrackingCode", "کد رهگیری باید مربوط به ادعای مالکیت عین یا منافع یا حق انتفاع باشد");
@@ -141,7 +149,7 @@ async function submitStage3(user, id, body) {
         nationalCode: data.usufruct.lifetime.basisNationalCode,
         birthDate: data.usufruct.lifetime.basisBirthDate,
       });
-      if (!basis.isAlive) errors.push({ field: "usufruct.lifetime.basisNationalCode", message: "شخص مبنای عمری باید زنده باشد" });
+      if (!basis.isAlive) errors.push({ field: "usufruct.lifetime.basisNationalCode", message: "شخص باید زنده باشد." });
       if (basis.birthDate && basis.birthDate !== data.usufruct.lifetime.basisBirthDate) {
         errors.push({ field: "usufruct.lifetime.basisBirthDate", message: "تاریخ تولد شخص مبنای عمری با ثبت احوال مطابقت ندارد" });
       }

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * تست end-to-end سه خدمت (نقشه ← ادعا ← گواهی اقدام) روی سرور در حال اجرا
  *   node scripts/e2e-test.js [baseUrl]                 (پیش‌فرض http://localhost:4010)
  *   E2E_GOV_FEE=1 node scripts/e2e-test.js             (وقتی سرور با MOCK_GOV_FEE_AMOUNT>0 اجرا شده)
@@ -415,6 +415,103 @@ async function main() {
   r = await api(op, "POST", `/api/action-certificates/${oldId}/cancel`, { reason: "انصراف" });
   check("لغو + عودت کامل وجه", r.request?.status === "cancelled" && r.request.refundedAmount === r.request.paidAmount, r.request);
 
+  const postKey = async (session, path, body, key) => {
+    const res = await fetch(BASE + path, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.token}`, "x-session-token": session.sessionToken, "Content-Type": "application/json", "Idempotency-Key": key },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, ...(await res.json().catch(() => ({}))) };
+  };
+  const PAID = { confirmed: true, reference: "POS-123456" };
+  // ==================== داده‌های اولیه (اطلاعات پایه) ====================
+  console.log("\n🗂️  داده‌های اولیه (اطلاعات پایه)");
+  r = await api(op, "GET", "/api/base-info");
+  const sanaCat = r.categories?.find((c) => c.key === "sanaStatuses");
+  check("اطلاعات پایه: وضعیت ثبت نام در سامانه ثنا طبق سند",
+    sanaCat?.items?.map((i) => i.label).join("|") === "در سامانه ثنا ثبت نام کرده است|در سامانه ثنا ثبت نام نکرده است", sanaCat);
+  const catLabels = (k) => (r.categories?.find((c) => c.key === k)?.items || []).filter((i) => i.isActive !== false && i.isDefault).map((i) => i.label).join("|");
+  check("اطلاعات پایه مو به مو طبق اسناد (نوع ملک، کاربری، نقش، مرجع/نوع اقدام، راهنمایی)",
+    catLabels("propertyTypes") === "زمین|آپارتمان|ویلایی" &&
+    catLabels("propertyUsages") === "مسکونی|تجاری|اداری|کشاورزی" &&
+    catLabels("ownershipTypes") === "عرصه|اعیان|عرصه و اعیان" &&
+    catLabels("documentPartyRoles") === "انتقال‌دهنده حق|انتقال‌گیرنده حق|شاهد" &&
+    catLabels("actionAuthorities") === "سازمان ثبت|قوه قضاییه|هیئت سامان دهی|هیئت تعیین تکلیف" &&
+    catLabels("actionTypes") === "طرح دعوا در مراجع قضایی|ثبت اولیه|طرح تقاضا در هیئت سامان دهی|طرح تقاضا در هیئت تعیین تکلیف" &&
+    catLabels("guidanceProviders") === "کارشناس ثبتی و حقوقی|ابزارهای هوش مصنوعی",
+    r.categories?.map((c) => [c.key, catLabels(c.key)]));
+  r = await api(expert, "POST", "/api/base-info/items", { category: "propertyTypes", label: "ویلایی" });
+  check("فقط مدیر و کارمند کارگزاری اطلاعات پایه را تغییر می‌دهند (403)", r.status === 403, r);
+  r = await api(admin, "POST", "/api/base-info/items", { category: "sanaStatuses", label: "در حال ثبت نام در سامانه ثنا", registered: false });
+  check("افزودن گزینه به «وضعیت ثبت نام متقاضی در سامانه ثنا قوه قضاییه»", r.status === 201 && r.item?.value?.startsWith("false_"), r);
+  const sanaExtra = r.item;
+  r = await postKey(op, "/api/maps?submit=1", { ...mapBody, applicant: applicantBlock(A, { sanaRegistered: sanaExtra?.value }), payment: PAID }, `e2e-${Date.now()}-sana`);
+  check("گزینه افزوده ثنا (ثبت نام نکرده) → ثبت + بازگشت با علت سازمان",
+    r.status === 201 && r.outcome === "returned" && r.request?.stage1?.applicantSanaStatus === sanaExtra?.value, r);
+  r = await api(admin, "DELETE", `/api/base-info/items/${sanaExtra?.id}`);
+  check("حذف گزینه افزوده‌شده + پیام", r.status === 200 && r.message === "گزینه حذف شد", r);
+  r = await api(admin, "POST", "/api/base-info/items", { category: "propertyTypes", label: "ویلایی تست" });
+  check("افزودن گزینه به نوع ملک + پیام", r.status === 201 && !!r.message, r);
+  const newItem = r.item;
+  r = await api(op, "GET", "/api/maps/base-info");
+  check("گزینه جدید در فرم‌ها در دسترس است", r.propertyTypes?.some((o) => o.value === newItem?.value), r.propertyTypes);
+  r = await api(op, "POST", "/api/maps", { ...mapBody, propertyType: newItem?.value });
+  check("ثبت درخواست با گزینه جدید اطلاعات پایه", r.status === 201, r);
+  r = await api(admin, "PUT", `/api/base-info/items/${newItem?.id}`, { label: "ویلایی (ویرایش)" });
+  check("ویرایش عنوان گزینه", r.item?.label === "ویلایی (ویرایش)" && !!r.message, r);
+  const [sanaYes, sanaNo] = sanaCat?.items || [];
+  r = await api(admin, "DELETE", `/api/base-info/items/${sanaNo?.id}`);
+  check("حذف گزینه پیش‌فرض سند (قابل بازگردانی)", r.status === 200 && r.message?.includes("بازگردانی"), r);
+  r = await api(admin, "DELETE", `/api/base-info/items/${sanaYes?.id}`);
+  check("آخرین گزینه فعال فهرست حذف نمی‌شود → 400", r.status === 400, r);
+  r = await api(admin, "PUT", `/api/base-info/items/${sanaNo?.id}`, { isActive: true });
+  check("بازگردانی گزینه پیش‌فرض", r.status === 200 && r.item?.isActive === true, r);
+  r = await api(admin, "PUT", `/api/base-info/items/${newItem?.id}`, { isActive: false });
+  r = await api(op, "POST", "/api/maps", { ...mapBody, propertyType: newItem?.value });
+  check("گزینه غیرفعال در ثبت پذیرفته نمی‌شود → 400", r.status === 400, r);
+  r = await api(admin, "DELETE", `/api/base-info/items/${newItem?.id}`); // پاک‌سازی گزینه آزمایشی (حذف کامل)
+  check("حذف کامل گزینه آزمایشی افزوده‌شده", r.status === 200 && r.message === "گزینه حذف شد", r);
+
+  // ==================== ثبت یکجا، جلوگیری از ثبت تکراری، شبیه‌ساز ====================
+  console.log("\n🧪 ثبت و ارسال یکجا + شبیه‌ساز سازمان");
+  r = await postKey(op, "/api/maps?submit=1", mapBody, `e2e-${Date.now()}-p`);
+  check("ثبت + ارسال بدون تأیید دریافت هزینه → ثبت شد، منتظر پرداخت (ماده ۱۱)", r.status === 201 && r.outcome === "payment_required" && r.request?.status === "draft", r.outcome);
+  const key1 = `e2e-${Date.now()}-a`;
+  const first = await postKey(op, "/api/maps", mapBody, key1);
+  const second = await postKey(op, "/api/maps", mapBody, key1);
+  check("Idempotency-Key: ارسال دوباره فرم، درخواست تکراری نمی‌سازد",
+    first.status === 201 && second.status === 200 && second.duplicate === true && second.request?.id === first.request?.id, { first: first.status, second });
+
+  r = await postKey(op, "/api/maps?submit=1", { ...mapBody, applicant: applicantBlock(A, { sanaRegistered: false }), payment: PAID }, `e2e-${Date.now()}-b`);
+  check("ثبت + ارسال یکجا: «ثبت نام نکرده در ثنا» → ثبت شد و علت بازگشت در همان پاسخ",
+    r.status === 201 && r.outcome === "returned" && r.request?.status === "returned"
+    && r.orgErrors?.some((e) => e.message === "متقاضی باید در سامانه ثنا ثبت نام کرده باشد."), r);
+
+  r = await api(op, "GET", "/api/simulator");
+  check("شبیه‌ساز: فهرست سناریوها", r.kinds?.some((k) => k.kind === "sana_unregistered"), r);
+  r = await api(op, "POST", "/api/simulator/rules", { kind: "sana_unregistered", value: A2.nationalCode });
+  check("فقط مدیر سناریو اضافه می‌کند (403)", r.status === 403, r);
+  r = await api(admin, "POST", "/api/simulator/rules", { kind: "sana_unregistered", value: A2.nationalCode, note: "e2e" });
+  check("شبیه‌ساز: افزودن «متقاضی در ثنا ثبت نام نکرده»", r.status === 201 && !!r.rule?.id, r);
+  const ruleId = r.rule?.id;
+  r = await api(admin, "POST", "/api/simulator/rules", { kind: "sana_unregistered", value: A2.nationalCode });
+  check("سناریوی تکراری → 400", r.status === 400, r);
+  r = await postKey(op, "/api/maps?submit=1", { ...mapBody, applicant: applicantBlock(A2), accessList: [A.nationalCode], payment: PAID }, `e2e-${Date.now()}-c`);
+  check("پاسخ سازمان شبیه‌سازی‌شده (ثبت نام در فرم «کرده» ولی ثنا «نکرده») → بازگشت با علت",
+    r.outcome === "returned" && r.orgErrors?.some((e) => e.field === "applicant.sanaRegistered"), r);
+  r = await api(admin, "DELETE", `/api/simulator/rules/${ruleId}`);
+  check("حذف سناریو", r.success === true, r);
+  r = await postKey(op, "/api/maps?submit=1", { ...mapBody, applicant: applicantBlock(A2), accessList: [A.nationalCode], payment: PAID }, `e2e-${Date.now()}-d`);
+  check("پس از حذف سناریو: ارسال موفق و پیامک رضایت", r.outcome === "consent" && r.request?.status === "awaiting_consent", r);
+
+  // ==================== مستندات داخل سرویس ====================
+  r = await api(op, "GET", "/api/docs");
+  check("مستندات: فهرست", r.status === 200, r);
+  r = await api(op, "GET", "/api/docs/guide");
+  check("مستندات: راهنمای سامانه", r.status === 200 && typeof r.content === "string" && r.content.length > 500, { status: r.status });
+  r = await api(null, "GET", "/api/docs/guide");
+  check("مستندات بدون ورود → 401", r.status === 401, r);
+
   // ==================== متقاضی و ناظر ====================
   console.log("\n📱 متقاضی و ناظر سازمان");
   r = await api(null, "POST", "/api/auth/send-code", { phone: rndPhone() });
@@ -434,22 +531,6 @@ async function main() {
   check("ماده ۴: Log تبادل با سازمان", r.items?.some((l) => l.operation === "registerClaim") && r.items.some((l) => l.operation === "getMap"), r.items?.map((l) => l.operation));
   check("رمز یکبارمصرف در Log ماسک شده", r.items?.filter((l) => l.operation === "verifyConsent").every((l) => l.requestBody.otp === "***"));
   check("متقاضی به Log دسترسی ندارد", (await api(appOtp, "GET", "/api/logs/exchange")).status === 403);
-
-  // ==================== داده‌های اولیه (اشخاص) ====================
-  console.log("\n👥 داده‌های اولیه");
-  const pNc = newNC();
-  r = await api(op, "POST", "/api/people", { personType: "natural", fullName: "شخص آزمایشی", nationalCode: pNc, mobile: "09121112233", birthDate: "1990-05-01" });
-  check("ثبت شخص در داده‌های اولیه", r.status === 201 && r.person?.id, r);
-  const personId = r.person?.id;
-  check("کد ملی تکراری → خطا", [400, 409].includes((await api(op, "POST", "/api/people", { fullName: "تکراری", nationalCode: pNc })).status));
-  r = await api(op, "POST", "/api/people", { fullName: "x", nationalCode: "123" });
-  check("اعتبارسنجی فارسی (کد ملی نامعتبر)", r.status === 400 && r.errors?.some((e) => e.field === "nationalCode"), r);
-  r = await api(op, "PUT", `/api/people/${personId}`, { personType: "natural", fullName: "شخص ویرایش‌شده", nationalCode: pNc, mobile: "09121112244" });
-  check("ویرایش شخص", r.status === 200 && r.person?.mobile === "09121112244", r);
-  r = await api(op, "GET", `/api/people?search=${encodeURIComponent("ویرایش")}`);
-  check("جستجو و صفحه‌بندی اشخاص", r.items?.some((p) => p.id === personId) && r.pagination?.total >= 1, r);
-  check("متقاضی به داده‌های اولیه دسترسی ندارد", (await api(appOtp, "GET", "/api/people")).status === 403);
-  check("حذف شخص", (await api(op, "DELETE", `/api/people/${personId}`)).status === 200);
 
   // ==================== امنیت ====================
   console.log("\n🔐 امنیت");

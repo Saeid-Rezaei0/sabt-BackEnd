@@ -82,19 +82,31 @@ app.use((req, res, next) => {
 
 // ========== CORS (فقط دامنه‌های مجاز) ==========
 const allowedOrigins = new Set(list(process.env.CORS_ORIGIN));
-const devOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+// در محیط توسعه همه پورت‌های localhost / 127.0.0.1 و آدرس‌های شبکه محلی مجازند (علاوه بر CORS_ORIGIN)
+const devOrigin =
+  /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/;
+if (!IS_PROD) {
+  // Chrome (Private Network Access): درخواست از آدرس شبکه محلی به localhost
+  app.use((req, res, next) => {
+    if (req.method === "OPTIONS" && req.headers["access-control-request-private-network"]) {
+      res.setHeader("Access-Control-Allow-Private-Network", "true");
+    }
+    next();
+  });
+}
 app.use(
   cors({
     origin(origin, cb) {
       if (!origin) return cb(null, true); // درخواست‌های غیرمرورگری (curl، سرور به سرور)
-      if (allowedOrigins.has(origin) || (!IS_PROD && !allowedOrigins.size && devOrigin.test(origin))) {
+      if (allowedOrigins.has(origin) || (!IS_PROD && devOrigin.test(origin))) {
         return cb(null, true);
       }
+      logger.warn("cors_rejected", { origin });
       return cb(null, false);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allowedHeaders: ["Authorization", "Content-Type", "X-Session-Token", "X-Request-Id"],
+    allowedHeaders: ["Authorization", "Content-Type", "X-Session-Token", "X-Request-Id", "Idempotency-Key"],
     exposedHeaders: ["X-Request-Id", "Retry-After", "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"],
     maxAge: 600,
   }),
@@ -120,7 +132,9 @@ app.get("/health", (req, res) => res.json({ success: true, status: "ok" }));
 app.use("/api/auth", require("./routes/auth")); // احراز هویت (OTP موبایل/ایمیل + رمز عبور + MFA)
 app.use("/api/admin", require("./routes/admin")); // مدیریت کاربران و تعرفه‌ها (فقط مدیر)
 app.use("/api/files", require("./routes/files")); // آپلود/دانلود فایل
-app.use("/api/people", require("./routes/people")); // داده‌های اولیه: اشخاص
+app.use("/api/base-info", require("./routes/baseInfo")); // داده‌های اولیه (اطلاعات پایه اسناد)
+app.use("/api/simulator", require("./routes/simulator")); // شبیه‌ساز سازمان ثبت
+app.use("/api/docs", require("./routes/docs")); // مستندات سامانه
 
 const requestRoutes = require("./routes/requests");
 app.use("/api/maps", requestRoutes.maps); // تهیه نقشه ثبتی

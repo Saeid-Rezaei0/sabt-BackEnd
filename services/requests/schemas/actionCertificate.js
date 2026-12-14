@@ -36,7 +36,7 @@ const stage1 = c.stage1Schema(
 // مرحله سه: مواد ۱۵ و ۱۶
 const stage3 = z.object({
   claimInfoConfirmed: z.literal(true, {
-    errorMap: () => ({ message: "اطلاعات ادعای درج‌شده باید مورد تأیید متقاضی باشد (ماده ۱۵)" }),
+    errorMap: () => ({ message: "اطلاعات ادعای درج شده، باید مورد تایید متقاضی باشد" }),
   }),
   authority: c.enumOf(BASE_INFO.actionAuthorities, "مرجع اقدام"),
   issueDate: c.pastDate, // تاریخ صدور گواهی اقدام

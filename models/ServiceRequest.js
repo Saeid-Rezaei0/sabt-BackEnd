@@ -12,6 +12,7 @@ const ServiceRequest = sequelize.define(
   {
     id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
     requestNumber: { type: DataTypes.STRING(30), unique: true },
+    clientKey: { type: DataTypes.STRING(64), allowNull: true }, // جلوگیری از ثبت تکراری (Idempotency-Key)
     type: {
       type: DataTypes.STRING(30),
       allowNull: false,

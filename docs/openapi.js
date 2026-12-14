@@ -125,15 +125,12 @@ const adminPaths = {
   "/api/admin/tariffs/{serviceType}": { patch: operation({ tag: "مدیریت کاربران و تعرفه", summary: "ویرایش تعرفه خدمت", parameters: [{ name: "serviceType", in: "path", required: true, schema: { type: "string", enum: ["map", "claim", "action_certificate"] } }], requestBody: body("TariffInput"), success: "TariffEnvelope" }) },
 };
 
-const peoplePaths = {
-  "/api/people": {
-    get: operation({ tag: "داده‌های پایه اشخاص", summary: "جستجو و صفحه‌بندی اشخاص", parameters: [...pageParams, { name: "search", in: "query", schema: { type: "string" } }, { name: "personType", in: "query", schema: { type: "string", enum: ["natural", "legal"] } }], success: "PeopleList" }),
-    post: operation({ tag: "داده‌های پایه اشخاص", summary: "ثبت شخص", requestBody: body("PersonInput"), success: "PersonEnvelope", successCode: "201" }),
-  },
-  "/api/people/{id}": {
-    get: operation({ tag: "داده‌های پایه اشخاص", summary: "نمایش شخص", parameters: [pathId], success: "PersonEnvelope" }),
-    put: operation({ tag: "داده‌های پایه اشخاص", summary: "ویرایش شخص", parameters: [pathId], requestBody: body("PersonInput"), success: "PersonEnvelope" }),
-    delete: operation({ tag: "داده‌های پایه اشخاص", summary: "حذف شخص", parameters: [pathId], success: "MessageEnvelope" }),
+const baseInfoPaths = {
+  "/api/base-info": { get: operation({ tag: "داده‌های اولیه", summary: "فهرست گروه‌ها و گزینه‌های پایه", success: "BaseInfoList" }) },
+  "/api/base-info/items": { post: operation({ tag: "داده‌های اولیه", summary: "افزودن گزینه پایه", requestBody: body("BaseInfoItemInput"), success: "BaseInfoItemEnvelope", successCode: "201" }) },
+  "/api/base-info/items/{id}": {
+    put: operation({ tag: "داده‌های اولیه", summary: "ویرایش یا بازگردانی گزینه پایه", parameters: [pathId], requestBody: body("BaseInfoItemUpdate"), success: "BaseInfoItemEnvelope" }),
+    delete: operation({ tag: "داده‌های اولیه", summary: "حذف گزینه پایه", parameters: [pathId], success: "MessageEnvelope" }),
   },
 };
 
@@ -157,7 +154,7 @@ const openapi = {
     { name: "سلامت", description: "وضعیت اجرا" },
     { name: "احراز هویت", description: "ورود، MFA، OTP و مدیریت نشست" },
     { name: "مدیریت کاربران و تعرفه", description: "فقط مدیر سامانه" },
-    { name: "داده‌های پایه اشخاص", description: "اطلاعات اشخاص برای پرکردن فرم‌ها" },
+    { name: "داده‌های اولیه", description: "گزینه‌های پایه مطابق سندهای الزامات" },
     { name: "فایل‌ها", description: "آپلود و دریافت پیوست‌ها" },
     { name: "نقشه ثبتی", description: "تهیه نقشه ثبتی" },
     { name: "درج ادعا", description: "درج ادعا موضوع ماده ۱۰" },
@@ -168,7 +165,7 @@ const openapi = {
     "/health": { get: operation({ tag: "سلامت", summary: "سلامت API", security: "none", success: "HealthEnvelope" }) },
     ...authPaths,
     ...adminPaths,
-    ...peoplePaths,
+    ...baseInfoPaths,
     ...logsPaths,
     ...map,
     ...claim,
@@ -224,9 +221,10 @@ const openapi = {
       MfaInput: { type: "object", required: ["mfaToken", "code"], properties: { mfaToken: { type: "string" }, code: { type: "string", pattern: "^\\d{6}$" } } },
       RefreshInput: { type: "object", properties: { sessionToken: { type: "string" } }, description: "sessionToken از body، هدر یا کوکی دریافت می‌شود" },
       ChangePasswordInput: { type: "object", required: ["newPassword"], properties: { currentPassword: { type: "string" }, newPassword: { type: "string", minLength: 8 } } },
-      PersonInput: { type: "object", required: ["personType", "fullName", "nationalCode"], properties: { personType: { type: "string", enum: ["natural", "legal"] }, fullName: { type: "string", minLength: 2 }, nationalCode: { type: "string" }, mobile: { type: "string" }, postalCode: { type: "string" }, birthDate: { type: "string", format: "date" }, address: { type: "string" }, notes: { type: "string" } } },
-      PersonEnvelope: { allOf: [{ $ref: "#/components/schemas/Success" }, { type: "object", properties: { person: { $ref: "#/components/schemas/PersonInput" } } }] },
-      PeopleList: { allOf: [{ $ref: "#/components/schemas/Success" }, { $ref: "#/components/schemas/Paginated" }] },
+      BaseInfoItemInput: { type: "object", required: ["category", "label"], properties: { category: { type: "string" }, label: { type: "string", maxLength: 300 }, value: { type: "string", enum: ["true", "false"], description: "برای وضعیت ثنا، معنای گزینه را مشخص می‌کند." } } },
+      BaseInfoItemUpdate: { type: "object", properties: { label: { type: "string", maxLength: 300 }, isActive: { type: "boolean" }, sortOrder: { type: "integer" } } },
+      BaseInfoItemEnvelope: { allOf: [{ $ref: "#/components/schemas/Success" }, { type: "object", properties: { item: { type: "object" } } }] },
+      BaseInfoList: { allOf: [{ $ref: "#/components/schemas/Success" }, { type: "object", properties: { categories: { type: "array", items: { type: "object" } } } }] },
       Paginated: { type: "object", properties: { items: { type: "array", items: { type: "object", additionalProperties: true } }, pagination: { $ref: "#/components/schemas/Pagination" } } },
       Pagination: { type: "object", properties: { page: { type: "integer" }, pageSize: { type: "integer" }, total: { type: "integer" }, totalPages: { type: "integer" } } },
       FileUploadInput: { type: "object", required: ["file", "kind"], properties: { file: { type: "string", format: "binary" }, kind: { type: "string", enum: ["representation_doc", "survey_photo", "map_file", "claim_document", "action_certificate"] }, lat: { type: "number" }, lng: { type: "number" } } },

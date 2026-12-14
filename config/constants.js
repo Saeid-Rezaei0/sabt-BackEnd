@@ -78,6 +78,11 @@ const BASE_INFO = {
     { value: "natural_rep", label: "نماینده قانونی شخص حقیقی" },
     { value: "legal_rep", label: "نماینده قانونی شخص حقوقی" },
   ],
+  // وضعیت ثبت نام متقاضی در سامانه ثنا قوه قضاییه (ماده ۶ هر سه سند)
+  sanaStatuses: [
+    { value: "true", label: "در سامانه ثنا ثبت نام کرده است" },
+    { value: "false", label: "در سامانه ثنا ثبت نام نکرده است" },
+  ],
   representationVerificationMethods: [
     { value: "document_upload", label: "بارگذاری سند نمایندگی" },
     { value: "legal_db_inquiry", label: "استعلام پایگاه اطلاعات اشخاص حقوقی" },
@@ -91,17 +96,12 @@ const BASE_INFO = {
     { value: "land", label: "زمین" },
     { value: "apartment", label: "آپارتمان" },
     { value: "villa", label: "ویلایی" },
-    { value: "garden", label: "باغ" },
-    { value: "shop", label: "مغازه" },
-    { value: "other", label: "سایر" },
   ],
   propertyUsages: [
     { value: "residential", label: "مسکونی" },
     { value: "commercial", label: "تجاری" },
     { value: "office", label: "اداری" },
     { value: "agricultural", label: "کشاورزی" },
-    { value: "industrial", label: "صنعتی" },
-    { value: "other", label: "سایر" },
   ],
   ownershipTypes: [
     { value: "land", label: "عرصه" },
@@ -138,7 +138,7 @@ const BASE_INFO = {
     { value: "lease_to_own", label: "قرارداد اجاره به شرط تملیک" },
     { value: "partition", label: "تقسیم‌نامه" },
     { value: "gift", label: "هبه‌نامه" },
-    { value: "competent_authority_ruling", label: "رأی مرجع ذی‌صلاح" },
+    { value: "competent_authority_ruling", label: "رای مرجع ذی‌صلاح" },
     { value: "farming_lease", label: "نسق زارعانه" },
     { value: "attestation", label: "استشهادیه" },
     { value: "presale", label: "مستند پیش‌فروش ساختمان" },
@@ -153,22 +153,20 @@ const BASE_INFO = {
   ],
   guidanceProviders: [
     { value: "expert", label: "کارشناس ثبتی و حقوقی" },
-    { value: "ai", label: "ابزار هوش مصنوعی" },
+    { value: "ai", label: "ابزارهای هوش مصنوعی" },
   ],
   // ---------- گواهی اقدام ----------
   actionAuthorities: [
     { value: "registration_org", label: "سازمان ثبت" },
     { value: "judiciary", label: "قوه قضاییه" },
-    { value: "village_organizing_board", label: "هیئت ساماندهی" },
+    { value: "village_organizing_board", label: "هیئت سامان دهی" },
     { value: "assignment_board", label: "هیئت تعیین تکلیف" },
-    { value: "other", label: "سایر" },
   ],
   actionTypes: [
     { value: "court_lawsuit", label: "طرح دعوا در مراجع قضایی" },
     { value: "first_registration", label: "ثبت اولیه" },
-    { value: "village_board_request", label: "طرح تقاضا در هیئت ساماندهی" },
+    { value: "village_board_request", label: "طرح تقاضا در هیئت سامان دهی" },
     { value: "assignment_board_request", label: "طرح تقاضا در هیئت تعیین تکلیف" },
-    { value: "other", label: "سایر" },
   ],
 };
 

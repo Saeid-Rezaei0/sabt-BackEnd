@@ -9,11 +9,13 @@ const ExchangeLog = require("./ExchangeLog");
 const ServiceTariff = require("./ServiceTariff");
 const Payment = require("./Payment");
 const SecurityEvent = require("./SecurityEvent");
-const Person = require("./Person");
+const BaseInfoItem = require("./BaseInfoItem");
+const SimulationRule = require("./SimulationRule");
 
 const db = {
   SecurityEvent,
-  Person,
+  BaseInfoItem,
+  SimulationRule,
   sequelize,
   Sequelize: require("sequelize"),
   User,

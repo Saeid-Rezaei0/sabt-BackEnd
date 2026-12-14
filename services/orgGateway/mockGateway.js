@@ -27,6 +27,7 @@ const { sendSms } = require("../smsService");
 const { User, ServiceRequest, RequestFile } = require("../../models");
 const { SERVICE_PREFIX, SERVICE_TYPES, STATUS } = require("../../config/constants");
 const { writeBuffer } = require("../fileService");
+const sim = require("../simulator");
 
 const CONSENT_TTL_SEC = 5 * 60;
 // رمز رضایت فقط در development در پاسخ API برگردانده می‌شود
@@ -89,63 +90,64 @@ module.exports = {
   // ======================== استعلام‌ها ========================
 
   // ثبت احوال: تاریخ تولد و در قید حیات بودن
-  async inquirePerson({ nationalCode, birthDate }) {
-    const user = await User.findOne({ where: { nationalCode } });
-    let registeredBirthDate = user?.birthDate || birthDate || "1990-01-01";
-    if (inList("MOCK_UNDERAGE_NATIONAL_CODES", nationalCode)) {
+  async inquirePerson({ nationalCode, birthDate, mockDeceased }) {
+    // استعلام متوفای اعلام‌شده (گواهی اقدام): پاسخ مثبت = فوت شده است
+    if (mockDeceased) return { found: true, nationalCode, birthDate: birthDate || "1950-01-01", isAlive: false };
+    // پاسخ مثبت: تاریخ تولد اعلام‌شده تأیید می‌شود
+    const user = birthDate ? null : await User.findOne({ where: { nationalCode } });
+    let registeredBirthDate = birthDate || user?.birthDate || "1990-01-01";
+    if ((await sim.has("underage", nationalCode))) {
       registeredBirthDate = new Date(Date.now() - 10 * 365 * 864e5).toISOString().slice(0, 10);
     }
     return {
       found: true,
       nationalCode,
       birthDate: registeredBirthDate,
-      isAlive: !inList("MOCK_DECEASED_NATIONAL_CODES", nationalCode),
+      isAlive: !(await sim.has("deceased", nationalCode)),
     };
   },
 
   // شاهکار: شماره همراه به نام متقاضی
   async inquireShahkar({ nationalCode, mobile }) {
-    if (inList("MOCK_SHAHKAR_MISMATCH", mobile)) return { match: false };
-    const owner = await User.findOne({ where: { phone: mobile } });
-    if (owner && owner.nationalCode && owner.nationalCode !== nationalCode) return { match: false };
+    // پیش‌فرض مثبت؛ فقط اگر در شبیه‌ساز سناریوی منفی تعریف شده باشد منفی است
+    if ((await sim.has("shahkar_mismatch", mobile))) return { match: false };
     return { match: true };
   },
 
   // سامانه ثنا قوه قضاییه
   async inquireSana({ nationalCode }) {
-    return { registered: !inList("MOCK_SANA_UNREGISTERED", nationalCode) };
+    return { registered: !(await sim.has("sana_unregistered", nationalCode)) };
   },
 
   // پایگاه اطلاعات اشخاص حقوقی
   async inquireLegalPersonRep({ legalNationalId, representativeNationalCode }) {
-    return { found: true, isRepresentative: !inList("MOCK_NOT_LEGAL_REP_NATIONAL_CODES", representativeNationalCode) };
+    return { found: true, isRepresentative: !(await sim.has("not_legal_rep", representativeNationalCode)) };
   },
 
   // گواهی انحصار وراثت
   async inquireHeirs({ deceasedNationalCode, heirNationalCode }) {
-    return { isHeir: !inList("MOCK_NOT_HEIR_NATIONAL_CODES", heirNationalCode) };
+    return { isHeir: !(await sim.has("not_heir", heirNationalCode)) };
   },
 
   // املاک و اسکان: تطابق کد پستی با متقاضی (درج ادعا ماده ۶ ردیف ۶)
   async inquirePostalCode({ nationalCode, postalCode }) {
-    return { match: !inList("MOCK_POSTAL_MISMATCH", postalCode) };
+    return { match: !(await sim.has("postal_mismatch", postalCode)) };
   },
 
   // مالکیت رسمی ملک با مشخصات ثبتی (درج ادعا تبصره ۱ ماده ۷)
   async inquireRegistryOwnership({ nationalCode, registry }) {
-    return { isOwner: !inList("MOCK_NOT_REGISTRY_OWNER", nationalCode) };
+    return { isOwner: !(await sim.has("not_registry_owner", nationalCode)) };
   },
 
   // مجوز کارشناس (ماده ۴ دستورالعمل: امور ثبتی و حقوقی / ماده ۵: نقشه‌بردار + سامانه مانا)
-  async inquireExpertLicense({ nationalCode, kind }) {
-    const role = kind === "surveyor" ? "surveyor" : "legal_expert";
-    const user = await User.findOne({ where: { nationalCode, role, accountStatus: "active" } });
-    return { licensed: !!user, registeredInMana: kind === "surveyor" ? !!user : undefined };
+  // در شبیه‌سازی پاسخ همیشه مثبت است: هر کد ملی، کارشناس مجاز (و برای نقشه‌بردار، ثبت‌شده در مانا) است
+  async inquireExpertLicense({ kind }) {
+    return { licensed: true, registeredInMana: kind === "surveyor" ? true : undefined };
   },
 
   // ======================== نقشه و ادعا ========================
 
-  async getMap({ trackingCode }) {
+  async getMap({ trackingCode, mockOwner }) {
     const map = await ServiceRequest.findOne({
       where: { type: SERVICE_TYPES.MAP, trackingCode, status: STATUS.COMPLETED },
     });
@@ -177,14 +179,16 @@ module.exports = {
         registeredAt: map.completedAt,
       };
     }
+    // نقشه خارجی: MAP-<کد ملی مالک>؛ هر کد دیگری هم (پاسخ مثبت) نقشه‌ای متعلق به مدعی همین درخواست است
     const m = /^MAP-(\d{10,11})$/.exec(trackingCode || "");
-    if (!m) return { found: false };
+    const owner = m ? m[1] : mockOwner;
+    if (!owner || !trackingCode) return { found: false };
     return {
       found: true,
       external: true,
       trackingCode,
-      ownerNationalCode: m[1],
-      principalNationalCode: m[1],
+      ownerNationalCode: owner,
+      principalNationalCode: owner,
       accessList: [],
       property: { address: "آدرس نمونه (نقشه خارجی شبیه‌سازی)", propertyType: "apartment", usage: "residential" },
       descriptiveInfo: { area: 120, note: "شبیه‌سازی" },
@@ -192,7 +196,7 @@ module.exports = {
     };
   },
 
-  async getClaim({ trackingCode }) {
+  async getClaim({ trackingCode, mockClaimant }) {
     const claim = await ServiceRequest.findOne({
       where: { type: SERVICE_TYPES.CLAIM, trackingCode, status: STATUS.COMPLETED },
     });
@@ -209,7 +213,21 @@ module.exports = {
       };
     }
     const m = /^CLM-(\d{10,11})-(\d{4})(\d{2})(\d{2})$/.exec(trackingCode || "");
-    if (!m) return { found: false };
+    if (!m) {
+      // پاسخ مثبت: هر کد رهگیری دیگری، ادعای مالکیتِ ثبت‌شده امروز و متعلق به همین مدعی است
+      if (!mockClaimant || !trackingCode) return { found: false };
+      return {
+        found: true,
+        external: true,
+        trackingCode,
+        claimantNationalCode: mockClaimant,
+        registeredAt: new Date().toISOString().slice(0, 10),
+        registeredInTestVersion: false,
+        claimType: "ownership",
+        mapTrackingCode: `MAP-${mockClaimant}`,
+        property: { propertyType: "apartment", usage: "residential" },
+      };
+    }
     const registeredAt = `${m[2]}-${m[3]}-${m[4]}`;
     if (Number.isNaN(Date.parse(registeredAt))) return { found: false };
     return {

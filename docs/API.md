@@ -373,29 +373,44 @@ function isValidNationalCode(code) {
 - `expertReviewFee`: هزینه بررسی سند نمایندگی توسط کارشناس؛ فقط وقتی احراز با کارشناس لازم است به درخواست اضافه می‌شود و در لغو **عودت داده نمی‌شود**.
 - تعرفه در لحظه ثبت/ویرایش مرحله یک روی درخواست ثبت می‌شود.
 
-### داده‌های اولیه (اشخاص) `/api/people`
+### اطلاعات پایه `/api/base-info`
 
-اشخاص یک بار ثبت می‌شوند و در فرم‌ها از فهرست کشویی انتخاب می‌شوند (پر شدن خودکار کد ملی، موبایل، تاریخ تولد، کد پستی و نشانی).
-مشاهده: admin، operator، legal_expert · ثبت/ویرایش/حذف: admin، operator
+«اطلاعات پایه: لیستی از گزینه‌ها که باید کارگزاری از سازمان به عنوان مقادیر ممکن به عنوان یک قلم اطلاعاتی دریافت نماید.» این بخش فقط همین فهرست‌ها را نگه می‌دارد (اطلاعات اشخاص در آن ثبت نمی‌شود). مقادیر پیش‌فرض مو به مو از سه سند الزامات با مایگریشن `20261213030000-base-info-document-defaults` در جدول `BaseInfoItem` درج می‌شود. فرم‌های سه خدمت گزینه‌ها را فقط از همین فهرست می‌خوانند.
 
-| متد | مسیر | توضیح |
-|---|---|---|
-| GET | `/api/people?search=&personType=natural\|legal&page=&pageSize=` | فهرست با جستجو (نام، کد ملی، موبایل) و صفحه‌بندی (حداکثر ۲۰۰) |
-| GET | `/api/people/:id` | جزئیات |
-| POST | `/api/people` | ثبت → `201` |
-| PUT | `/api/people/:id` | ویرایش |
-| DELETE | `/api/people/:id` | حذف |
+| متد | مسیر | دسترسی | توضیح |
+|---|---|---|---|
+| GET | `/api/base-info` | همه کاربران واردشده | گروه‌ها، گزینه‌ها، ارجاع هر گروه به سند (`refs`)؛ مدیر و کارمند، گزینه‌های حذف‌شده را هم می‌بینند |
+| POST | `/api/base-info/items` | مدیر، کارمند کارگزاری | `{category, label}` → `201 {message, item}`. گزینه جدید `sanaStatuses` به معنای «ثبت نام نکرده» است |
+| PUT | `/api/base-info/items/:id` | مدیر، کارمند کارگزاری | `{label?, sortOrder?, isActive?}` — ویرایش عنوان یا بازگردانی گزینه حذف‌شده |
+| DELETE | `/api/base-info/items/:id` | مدیر، کارمند کارگزاری | گزینه افزوده‌شده حذف کامل؛ گزینه پیش‌فرض سند غیرفعال و قابل بازگردانی |
 
-```json
-{ "personType": "natural", "fullName": "علی رضایی", "nationalCode": "0012345679",
-  "mobile": "09121234567", "birthDate": "1990-05-01", "postalCode": "1234567890",
-  "address": "تهران، ...", "notes": "" }
-```
-- `nationalCode` برای حقوقی = شناسه ملی ۱۱ رقمی؛ یکتا (تکراری → `400`/`409`).
-- `birthDate` برای حقوقی = تاریخ تأسیس (میلادی `YYYY-MM-DD`؛ نمایش در فرانت شمسی).
+- هر فهرست باید حداقل یک گزینه فعال داشته باشد (وگرنه `400`).
+- `applicant.sanaRegistered` مقدار یکی از گزینه‌های `sanaStatuses` است (`"true"`/`"false"` یا مقدار گزینه افزوده؛ `true`/`false` بولی هم پذیرفته می‌شود). سازمان فقط گزینه‌های با معنای «ثبت نام کرده» را می‌پذیرد؛ مقدار انتخابی در `stage1.applicantSanaStatus` ذخیره می‌شود.
+
+### ثبت و ارسال یکجا، جلوگیری از ثبت تکراری
+
+- `POST /api/<service>?submit=1` (و `PUT /api/<service>/:id?submit=1`): درخواست ثبت/ذخیره و همان لحظه به سازمان ارسال می‌شود. بدنه می‌تواند `payment: {confirmed, reference}` داشته باشد (ماده ۱۱). پاسخ: `{outcome, orgErrors, message, request, devOtp?, duplicate?}` که `outcome` یکی از `consent` (ارسال رمز رضایت)، `expert_review` (ارجاع به کارشناس)، `returned` (بازگشت با علت در `orgErrors`)، `payment_required` است. **درخواست در همه حالت‌ها ثبت می‌شود** و علت بازگشت همان لحظه برمی‌گردد.
+- هدر `Idempotency-Key` (۸ تا ۶۴ نویسه `A-Za-z0-9_-`): ارسال دوباره همان فرم، درخواست تکراری نمی‌سازد؛ همان درخواست با `200` و `duplicate: true` برمی‌گردد (درخواست جدید `201`).
+
+### شبیه‌ساز سازمان ثبت `/api/simulator`
+
+| متد | مسیر | دسترسی | توضیح |
+|---|---|---|---|
+| GET | `/api/simulator` | مدیر، کارمند، کارشناس ثبتی، نقشه‌بردار | `{mode, kinds:[{kind, title, input, effect, hint, envValues, rules}]}` |
+| POST | `/api/simulator/rules` | مدیر | `{kind, value}` → `201` — از این پس استعلام این مقدار پاسخ منفی می‌گیرد |
+| POST | `/api/simulator/rules/bulk` | مدیر | `{value, kinds?}` — یک کد ملی را یکجا به همه سناریوهای کد ملی (یا `kinds` انتخابی) اضافه می‌کند → `{message, added, skipped}` |
+| POST | `/api/simulator/rules/bulk-remove` | مدیر | `{value}` — یک مقدار (کد ملی / موبایل / کد پستی) را از همه سناریوها حذف می‌کند (پاسخ مثبت) → `{message, removed}` |
+
+> در حالت شبیه‌سازی، پاسخ `?submit=1` با نتیجه `returned` فیلد `simulationRules: [{kind, title, value}]` هم دارد: سناریوهای منفی شبیه‌ساز که روی مقادیر همین درخواست اثر گذاشته‌اند. کد رهگیری نقشه آزمایشی: `MAP-<کد ملی متقاضی>`.
+| DELETE | `/api/simulator/rules/:id` | مدیر | حذف سناریو |
+
+سناریوها: `sana_unregistered`، `deceased`، `underage`، `shahkar_mismatch`، `not_legal_rep`، `not_heir`، `postal_mismatch`، `not_registry_owner`.
+
+### مستندات داخل سامانه `/api/docs`
+
+`GET /api/docs` فهرست، `GET /api/docs/guide` و `GET /api/docs/api` متن Markdown همین مستندات (نیاز به ورود).
 
 ---
-
 ## ۶. فایل‌ها `/api/files`
 
 روش کار: **اول فایل را آپلود کنید، شناسه آن (`file.id`) را بگیرید، بعد شناسه را در بدنه JSON عملیات بفرستید.**
@@ -1050,7 +1065,7 @@ const url = URL.createObjectURL(await r.blob());
   "legalActionType": "طرح دعوای الزام به تنظیم سند رسمی در دادگاه",  // نوع اقدام قانونی لازم برای اخذ سند رسمی
   "process": "۱- ثبت دادخواست در دفتر خدمات قضایی ...",              // فرایند انجام اقدام
   "requiredDocuments": ["مبایعه‌نامه", "کارت ملی", "گواهی درج ادعا"],  // حداقل یکی
-  "providedBy": "expert",                // expert (کارشناس ثبتی و حقوقی) | ai (ابزار هوش مصنوعی)
+  "providedBy": "expert",                // expert (کارشناس ثبتی و حقوقی) | ai (ابزارهای هوش مصنوعی)
   "expertNationalCode": "0499370899",    // اگر providedBy = expert و کاربر خودش legal_expert نیست، الزامی
   "fee": 2000000                         // هزینه توافقی (ریال)، پیش‌فرض ۰
 }
@@ -1213,15 +1228,17 @@ const url = URL.createObjectURL(await r.blob());
 
 ### اطلاعات پایه
 
+**sanaStatuses** — وضعیت ثبت نام متقاضی در سامانه ثنا قوه قضاییه: `true` در سامانه ثنا ثبت نام کرده است · `false` در سامانه ثنا ثبت نام نکرده است
+
 **applicantRoles** — سمت متقاضی: `principal` اصیل · `natural_rep` نماینده قانونی شخص حقیقی · `legal_rep` نماینده قانونی شخص حقوقی
 
 **representationVerificationMethods**: `document_upload` بارگذاری سند نمایندگی · `legal_db_inquiry` استعلام پایگاه اطلاعات اشخاص حقوقی
 
 **expertOpinions**: `verified` نمایندگی احراز شد · `not_verified` نمایندگی احراز نشد
 
-**propertyTypes**: `land` زمین · `apartment` آپارتمان · `villa` ویلایی · `garden` باغ · `shop` مغازه · `other` سایر
+**propertyTypes**: `land` زمین · `apartment` آپارتمان · `villa` ویلایی
 
-**propertyUsages**: `residential` مسکونی · `commercial` تجاری · `office` اداری · `agricultural` کشاورزی · `industrial` صنعتی · `other` سایر
+**propertyUsages**: `residential` مسکونی · `commercial` تجاری · `office` اداری · `agricultural` کشاورزی
 
 **ownershipTypes**: `land` عرصه · `building` اعیان · `land_and_building` عرصه و اعیان
 
@@ -1233,15 +1250,15 @@ const url = URL.createObjectURL(await r.blob());
 
 **personTypes**: `natural` حقیقی · `legal` حقوقی
 
-**documentTypes**: `sale_contract` مبایعه‌نامه · `promissory` قولنامه · `settlement` صلح‌نامه · `endowment` وقف‌نامه · `lease_to_own` قرارداد اجاره به شرط تملیک · `partition` تقسیم‌نامه · `gift` هبه‌نامه · `competent_authority_ruling` رأی مرجع ذی‌صلاح · `farming_lease` نسق زارعانه · `attestation` استشهادیه · `presale` مستند پیش‌فروش ساختمان · `will` وصیت‌نامه · `inheritance_certificate` گواهی حصر وراثت · `other` سایر مستندات
+**documentTypes**: `sale_contract` مبایعه‌نامه · `promissory` قولنامه · `settlement` صلح‌نامه · `endowment` وقف‌نامه · `lease_to_own` قرارداد اجاره به شرط تملیک · `partition` تقسیم‌نامه · `gift` هبه‌نامه · `competent_authority_ruling` رای مرجع ذی‌صلاح · `farming_lease` نسق زارعانه · `attestation` استشهادیه · `presale` مستند پیش‌فروش ساختمان · `will` وصیت‌نامه · `inheritance_certificate` گواهی حصر وراثت · `other` سایر مستندات
 
 **documentPartyRoles**: `transferor` انتقال‌دهنده حق · `transferee` انتقال‌گیرنده حق · `witness` شاهد
 
-**guidanceProviders**: `expert` کارشناس ثبتی و حقوقی · `ai` ابزار هوش مصنوعی
+**guidanceProviders**: `expert` کارشناس ثبتی و حقوقی · `ai` ابزارهای هوش مصنوعی
 
-**actionAuthorities** — مرجع اقدام: `registration_org` سازمان ثبت · `judiciary` قوه قضاییه · `village_organizing_board` هیئت ساماندهی · `assignment_board` هیئت تعیین تکلیف · `other` سایر
+**actionAuthorities** — مرجع اقدام: `registration_org` سازمان ثبت · `judiciary` قوه قضاییه · `village_organizing_board` هیئت سامان دهی · `assignment_board` هیئت تعیین تکلیف
 
-**actionTypes** — نوع اقدام: `court_lawsuit` طرح دعوا در مراجع قضایی · `first_registration` ثبت اولیه · `village_board_request` طرح تقاضا در هیئت ساماندهی · `assignment_board_request` طرح تقاضا در هیئت تعیین تکلیف · `other` سایر
+**actionTypes** — نوع اقدام: `court_lawsuit` طرح دعوا در مراجع قضایی · `first_registration` ثبت اولیه · `village_board_request` طرح تقاضا در هیئت سامان دهی · `assignment_board_request` طرح تقاضا در هیئت تعیین تکلیف
 
 ---
 

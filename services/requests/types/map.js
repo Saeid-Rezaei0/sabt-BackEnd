@@ -50,7 +50,7 @@ const def = {
       user,
       field: "surveyorNationalCode",
     });
-    request.surveyorUserId = surveyor.id;
+    request.surveyorUserId = surveyor?.id || null;
   },
 
   async orgControl({ request, c, err }) {
@@ -58,8 +58,8 @@ const def = {
       nationalCode: request.stage1.surveyorNationalCode,
       kind: "surveyor",
     });
-    if (!lic.licensed) err("surveyorNationalCode", "کارشناس نقشه‌بردار باید از افراد مجاز موضوع ماده ۵ دستورالعمل باشد");
-    else if (!lic.registeredInMana) err("surveyorNationalCode", "کد ملی کارشناس نقشه‌بردار باید در سامانه مانا ثبت شده باشد");
+    if (!lic.licensed) err("surveyorNationalCode", "کارشناس باید از افراد مجاز برای کارشناسی موضوع ماده ۵ دستورالعمل باشد و باید کد ملی وی در سامانه مانا ثبت شده باشد.");
+    else if (!lic.registeredInMana) err("surveyorNationalCode", "کارشناس باید از افراد مجاز برای کارشناسی موضوع ماده ۵ دستورالعمل باشد و باید کد ملی وی در سامانه مانا ثبت شده باشد.");
     return {};
   },
 
@@ -167,13 +167,13 @@ async function finalizeLocked(request, user, t) {
     errors.push({ field: "survey.photos", message: "چهار عکس از اضلاع ملک الزامی است" });
   }
   if ((s.photos || []).some((p) => !(p.distance <= RULES.SURVEY_MAX_DISTANCE_M))) {
-    errors.push({ field: "survey.photos", message: "موقعیت جغرافیایی عکس‌ها با ملک مطابقت ندارد" });
+    errors.push({ field: "survey.photos", message: "موقعیت جغرافیایی عکس‌ها باید با موقعیت جغرافیایی ملک مورد تقاضا مطابقت داشته باشد." });
   }
   if (!s.mapFileId || !s.descriptiveInfo) {
     errors.push({ field: "survey.mapFileId", message: "نقشه و اطلاعات توصیفی آن الزامی است" });
   }
   if (!s.applicantApproval?.approved) {
-    errors.push({ field: "survey.applicantApproval", message: "نقشه مورد تأیید متقاضی نیست" });
+    errors.push({ field: "survey.applicantApproval", message: "تا زمانی که نقشه مورد تایید متقاضی نباشد، ادامه فرآیند انجام نخواهد شد." });
   }
   if (errors.length) {
     request.validationErrors = errors;

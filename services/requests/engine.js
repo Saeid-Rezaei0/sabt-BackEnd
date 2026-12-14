@@ -21,6 +21,16 @@ const {
   Payment,
 } = require("../../models");
 const gateway = require("../orgGateway");
+const simulator = require("../simulator");
+
+/** همه مقادیر متنی/عددی یک ساختار تودرتو (برای تطبیق با سناریوهای شبیه‌ساز) */
+function collectValues(input, out = []) {
+  if (input == null) return out;
+  if (Array.isArray(input)) input.forEach((v) => collectValues(v, out));
+  else if (typeof input === "object") Object.values(input).forEach((v) => collectValues(v, out));
+  else if (typeof input === "string" || typeof input === "number") out.push(String(input));
+  return out;
+}
 const { attachFiles } = require("../fileService");
 const common = require("./schemas/common");
 const {
@@ -173,17 +183,19 @@ async function resolveLicensedUser({ nationalCode, kind, request, user, field })
   const license = await gateway.call("inquireExpertLicense", ctx(request, user), { nationalCode, kind });
   const role = kind === "surveyor" ? ROLES.SURVEYOR : ROLES.LEGAL_EXPERT;
   const found = await User.findOne({ where: { nationalCode, role, accountStatus: "active" } });
+  // در شبیه‌سازی، کارشناس مجاز لازم نیست حساب کاربری در سامانه داشته باشد (کار او را مدیر انجام می‌دهد)
+  if (simulator.MODE === "mock" && license.licensed && (kind !== "surveyor" || license.registeredInMana)) return found || null;
   const errors = [];
   if (!license.licensed || !found) {
     errors.push({
       field,
       message:
         kind === "surveyor"
-          ? "کارشناس نقشه‌بردار باید از افراد مجاز برای کارشناسی موضوع ماده ۵ دستورالعمل باشد"
-          : "کارشناس باید از افراد مجاز برای کارشناسی موضوع ماده ۴ دستورالعمل باشد",
+          ? "کارشناس باید از افراد مجاز برای کارشناسی موضوع ماده ۵ دستورالعمل باشد و باید کد ملی وی در سامانه مانا ثبت شده باشد."
+          : "کارشناس باید از افراد مجاز برای کارشناسی موضوع ماده ۴ دستورالعمل باشد.",
     });
   } else if (kind === "surveyor" && !license.registeredInMana) {
-    errors.push({ field, message: "کد ملی کارشناس نقشه‌بردار باید در سامانه مانا ثبت شده باشد" });
+    errors.push({ field, message: "کارشناس باید از افراد مجاز برای کارشناسی موضوع ماده ۵ دستورالعمل باشد و باید کد ملی وی در سامانه مانا ثبت شده باشد." });
   }
   if (errors.length) throw badRequest("کارشناس مجاز یافت نشد", errors);
   return found;
@@ -259,6 +271,7 @@ async function applyStage1(def, request, data, user, t) {
     stage1: {
       ...def.pickStage1(data),
       applicantBirthDate: data.applicant.birthDate || null,
+      applicantSanaStatus: data.applicant.sanaStatus, // مقدار گزینه انتخابی از داده‌های اولیه
       expertNationalCode: expert ? data.expertNationalCode : null,
     },
     feeAmount: tariff ? tariff.amount : 0,
@@ -278,8 +291,23 @@ async function applyStage1(def, request, data, user, t) {
   if (def.applyStage1) await def.applyStage1(request, data, user, t);
 }
 
-async function create(type, user, body) {
+const cleanKey = (k) => (typeof k === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(k) ? k : null);
+
+/**
+ * ثبت درخواست. با کلید Idempotency-Key، ارسال دوباره همان فرم (دوبار کلیک، قطع شبکه)
+ * درخواست تکراری نمی‌سازد و همان درخواست قبلی برگردانده می‌شود.
+ */
+async function create(type, user, body, { clientKey } = {}) {
   const def = getDef(type);
+  const key = cleanKey(clientKey);
+  if (key) {
+    const existing = await ServiceRequest.findOne({ where: { createdById: user.id, clientKey: key } });
+    if (existing) {
+      if (existing.type !== type) throw conflict("این کلید قبلاً برای خدمت دیگری استفاده شده است");
+      existing.duplicate = true;
+      return existing;
+    }
+  }
   const data = parse(def.stage1Schema, body);
   enforceApplicantSelf(user, data);
 
@@ -288,6 +316,7 @@ async function create(type, user, body) {
       type,
       status: STATUS.DRAFT,
       createdById: user.id,
+      clientKey: key,
       stage1: {},
       applicantNationalCode: data.applicant.nationalCode,
       applicantMobile: data.applicant.mobile,
@@ -374,11 +403,12 @@ async function commonOrgControl(def, request, user, err) {
   });
   if (!person.found) err("applicant.nationalCode", "کد ملی متقاضی در ثبت احوال یافت نشد");
   else {
-    if (!person.isAlive) err("applicant.nationalCode", "متقاضی باید در قید حیات باشد");
-    if (person.birthDate && ageInYears(person.birthDate) < RULES.MIN_AGE) {
-      err("applicant.nationalCode", "متقاضی باید دارای شرط سن قانونی (بالای ۱۸ سال) باشد");
-    }
-    if (def.claimStyle && s1.applicantBirthDate && person.birthDate && person.birthDate !== s1.applicantBirthDate) {
+    // یک ملاحظه واحد (فوت یا زیر ۱۸ سال) → یک پیام
+    const underage = person.birthDate && ageInYears(person.birthDate) < RULES.MIN_AGE;
+    if (!person.isAlive || underage) {
+      err("applicant.nationalCode", "متقاضی باید دارای شرط سن قانونی (بالای ۱۸ سال) و در قید حیات باشد");
+    } else if (def.claimStyle && s1.applicantBirthDate && person.birthDate && person.birthDate !== s1.applicantBirthDate) {
+      // تطابق تاریخ تولد فقط وقتی معنا دارد که ملاحظه سن/حیات رد نشده باشد
       err("applicant.birthDate", "تاریخ تولد متقاضی با اطلاعات ثبت احوال مطابقت ندارد");
     }
   }
@@ -388,12 +418,14 @@ async function commonOrgControl(def, request, user, err) {
     nationalCode: request.applicantNationalCode,
     mobile: request.applicantMobile,
   });
-  if (!shahkar.match) err("applicant.mobile", "شماره تلفن باید در سامانه شاهکار به نام متقاضی ثبت شده باشد");
+  if (!shahkar.match) {
+    err("applicant.mobile", `شماره تلفن باید در سامانه شاهکار به نام متقاضی ثبت شده باشد${shahkar.mockReason ? ` (${shahkar.mockReason})` : ""}`);
+  }
 
   // متقاضی باید در سامانه ثنا ثبت‌نام کرده باشد
   const sana = await gateway.call("inquireSana", c, { nationalCode: request.applicantNationalCode });
   if (!request.applicantSanaRegistered || !sana.registered) {
-    err("applicant.sanaRegistered", "متقاضی باید در سامانه ثنا ثبت‌نام کرده باشد");
+    err("applicant.sanaRegistered", "متقاضی باید در سامانه ثنا ثبت نام کرده باشد.");
   }
 
   // نمایندگی
@@ -404,7 +436,7 @@ async function commonOrgControl(def, request, user, err) {
       representativeNationalCode: request.applicantNationalCode,
     });
     if (!r.found || !r.isRepresentative) {
-      err("representation", "متقاضی باید در پایگاه اشخاص حقوقی به عنوان نماینده شخص حقوقی ثبت شده باشد");
+      err("representation", "در صورتی که گزینه «استعلام پایگاه اطلاعات اشخاص حقوقی» انتخاب شود، باید متقاضی در پایگاه اطلاعات اشخاص حقوقی به عنوان نماینده شخص حقوقی ثبت شده باشد.");
     }
   }
   if (request.applicantRole === "natural_rep") {
@@ -420,7 +452,7 @@ async function commonOrgControl(def, request, user, err) {
     }
   }
   if (common.needsExpertReview(request.applicantRole, rep) && request.expertReview?.opinion !== "verified") {
-    err("expertReview", "نمایندگی توسط کارشناس امور ثبتی و حقوقی احراز نشده است (ماده ۱۲)");
+    err("expertReview", "در صورت عدم احراز نمایندگی توسط کارشناس، ادامه فرآیند انجام نخواهد شد.");
   }
 }
 
@@ -450,7 +482,8 @@ async function submit(type, user, id) {
 
     // کنترل ملاحظات توسط سازمان
     const errors = [];
-    const err = (field, message) => errors.push({ field, message });
+    // پیام تکراری (همان فیلد و همان متن) فقط یک بار اعلام می‌شود
+    const err = (field, message) => { if (!errors.some((e) => e.field === field && e.message === message)) errors.push({ field, message }); };
     await commonOrgControl(def, request, user, err);
     const orgData = def.orgControl ? await def.orgControl({ request, user, c: ctx(request, user), err }) : {};
     request.submittedAt = new Date();
@@ -476,6 +509,38 @@ async function submit(type, user, id) {
     await request.save({ transaction: t });
     return { request, next: "consent", consent };
   });
+}
+
+/**
+ * ثبت و ارسال یکجا (ماده ۳: داده‌های هر مرحله یکجا تبادل می‌شود):
+ * پرداخت علی‌الحساب (ماده ۱۱، در صورت تأیید دریافت هزینه) ← ارسال به سازمان ← نتیجه کنترل ملاحظات.
+ * اگر سازمان درخواست را بازگشت دهد، درخواست با وضعیت «بازگشت داده شده» و علت‌ها برگردانده می‌شود.
+ */
+async function sendToOrg(type, user, id, { paymentConfirmed = false, paymentReference } = {}) {
+  const current = await ServiceRequest.findOne({ where: { id, type } });
+  if (!current) throw notFound("درخواست یافت نشد");
+  assertManage(user, current);
+  assertStatus(current, EDITABLE, "ارسال درخواست");
+  if (REQUIRE_PAYMENT && dueAmount(current) > 0) {
+    if (!paymentConfirmed) {
+      return { request: current, outcome: "payment_required", message: "درخواست ثبت شد؛ برای ارسال به سازمان، ابتدا هزینه خدمت دریافت شود (ماده ۱۱)" };
+    }
+    await pay(type, user, id, { reference: paymentReference });
+  }
+  try {
+    const result = await submit(type, user, id);
+    return { request: result.request, outcome: result.next, devOtp: result.consent?.devOtp };
+  } catch (e) {
+    if (e instanceof HttpError && e.status === 422) {
+      const request = await ServiceRequest.findOne({ where: { id, type } });
+      // در حالت شبیه‌سازی: کدام سناریوی منفی شبیه‌ساز روی مقادیر این درخواست اثر گذاشت؟
+      const simulationRules = await simulator.matchingRules(collectValues([
+        request.applicantNationalCode, request.applicantMobile, request.stage1, request.representation,
+      ]));
+      return { request, outcome: "returned", orgErrors: e.details || [], message: e.message, simulationRules };
+    }
+    throw e;
+  }
 }
 
 /** ماده ۱۲: ثبت نظر کارشناس امور ثبتی و حقوقی */
@@ -662,9 +727,13 @@ async function list(type, user, query = {}) {
   };
 }
 
-function baseInfo(type) {
+async function baseInfo(type) {
+  await require("../baseInfo").ensureLoaded();
+  const tariff = await ServiceTariff.findOne({ where: { serviceType: type, isActive: true } });
   return {
     service: { type, label: SERVICE_LABELS[type] },
+    tariff: { amount: Number(tariff?.amount || 0), expertReviewFee: Number(tariff?.expertReviewFee || 0) },
+    requirePayment: REQUIRE_PAYMENT,
     statuses: Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label })),
     ...BASE_INFO,
   };
@@ -678,6 +747,7 @@ module.exports = {
   updateStage1,
   pay,
   submit,
+  sendToOrg,
   submitExpertReview,
   resendConsent,
   verifyConsent,

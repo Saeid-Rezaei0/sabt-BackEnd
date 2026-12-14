@@ -48,7 +48,7 @@ function buildRouter(type) {
   router.use(auth);
 
   // اطلاعات پایه (فهرست گزینه‌ها)
-  router.get("/base-info", (req, res) => res.json({ success: true, ...engine.baseInfo(type) }));
+  router.get("/base-info", async (req, res) => res.json({ success: true, ...(await engine.baseInfo(type)) }));
 
   // فهرست و جزئیات
   router.get("/", requireRole(...ALL), async (req, res) => {
@@ -59,11 +59,37 @@ function buildRouter(type) {
   });
 
   // مرحله یک
+  const OUTCOME_MESSAGES = {
+    expert_review: "درخواست ثبت شد و برای احراز نمایندگی به کارشناس امور ثبتی و حقوقی ارجاع شد (ماده ۱۲)",
+    consent: "درخواست ثبت و به سازمان ارسال شد. ملاحظات رعایت شده است؛ پیامک رضایت و رمز یکبارمصرف برای متقاضی ارسال شد",
+    returned: "درخواست ثبت شد اما سازمان آن را به دلیل عدم رعایت ملاحظات بازگشت داد",
+  };
+  /** ?submit=1 : ثبت/ویرایش و ارسال یکجا به سازمان و برگرداندن نتیجه در همان پاسخ */
+  async function respondWithSend(req, res, request, status) {
+    if (!["1", "true"].includes(String(req.query.submit))) {
+      return send(res, request, { duplicate: request.duplicate || undefined, message: request.duplicate ? "این درخواست قبلاً ثبت شده است" : "درخواست ذخیره شد" }, status);
+    }
+    const r = await engine.sendToOrg(type, req.user, request.id, {
+      paymentConfirmed: req.body?.payment?.confirmed === true,
+      paymentReference: req.body?.payment?.reference,
+    });
+    const fresh = await engine.getById(type, req.user, request.id);
+    return send(res, fresh, {
+      outcome: r.outcome,
+      orgErrors: r.orgErrors,
+      simulationRules: r.simulationRules?.length ? r.simulationRules : undefined,
+      devOtp: r.devOtp,
+      duplicate: request.duplicate || undefined,
+      message: r.message && r.outcome !== "returned" ? r.message : OUTCOME_MESSAGES[r.outcome] || "درخواست ثبت شد",
+    }, status);
+  }
   router.post("/", requireRole(...MANAGERS), async (req, res) => {
-    send(res, await engine.create(type, req.user, req.body), {}, 201);
+    const request = await engine.create(type, req.user, req.body, { clientKey: req.get("Idempotency-Key") });
+    await respondWithSend(req, res, request, request.duplicate ? 200 : 201);
   });
   router.put("/:id", requireRole(...MANAGERS), async (req, res) => {
-    send(res, await engine.updateStage1(type, req.user, req.params.id, req.body));
+    const request = await engine.updateStage1(type, req.user, req.params.id, req.body);
+    await respondWithSend(req, res, request, 200);
   });
 
   // ماده ۱۱: پرداخت

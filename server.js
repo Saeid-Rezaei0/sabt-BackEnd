@@ -19,6 +19,9 @@ async function startServer() {
   try {
     await sequelize.authenticate();
     logger.info("postgres connected");
+    // داده‌های اولیه (اطلاعات پایه اسناد) پیش از پذیرش درخواست‌ها در کش بارگذاری می‌شود
+    await require("./services/baseInfo").load();
+    logger.info("base info loaded");
   } catch (err) {
     logger.error("postgres connection failed", { error: err.message });
   }

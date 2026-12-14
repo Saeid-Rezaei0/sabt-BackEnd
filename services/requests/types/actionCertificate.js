@@ -12,6 +12,8 @@ const { SERVICE_TYPES, SERVICE_LABELS, STATUS, RULES } = require("../../../confi
 const { addMonths, addYears } = require("../../../utils/validators");
 const { HttpError } = require("../../../utils/httpError");
 
+const MOCK = require("../../simulator").MODE === "mock";
+
 const TYPE = SERVICE_TYPES.ACTION_CERTIFICATE;
 const h = engine.helpers;
 
@@ -41,20 +43,21 @@ const def = {
   /** ملاحظات اختصاصی گواهی اقدام (ماده ۶ ردیف ۶ و ماده ۷) */
   async orgControl({ request, c, err }) {
     const s1 = request.stage1;
-    const claim = await h.gateway.call("getClaim", c, { trackingCode: s1.claimTrackingCode });
+    // ملاحظه ۲: ادعا متعلق به متقاضی یا شخصی که متقاضی نماینده قانونی وی است (یا متوفی)
+    const expectedClaimant = s1.isClaimantDeceased ? s1.deceased.nationalCode : h.principalOf(request);
+    // در شبیه‌سازی، هر کد رهگیری ادعایی یافت می‌شود و متعلق به همین مدعی است (پاسخ مثبت)
+    const claim = await h.gateway.call("getClaim", c, { trackingCode: s1.claimTrackingCode, ...(MOCK ? { mockClaimant: expectedClaimant } : {}) });
     if (!claim.found) {
       err("claimTrackingCode", "ادعایی با این کد رهگیری یافت نشد");
       return {};
     }
 
-    // ملاحظه ۲: ادعا متعلق به متقاضی یا شخصی که متقاضی نماینده قانونی وی است (یا متوفی)
-    const expectedClaimant = s1.isClaimantDeceased ? s1.deceased.nationalCode : h.principalOf(request);
     if (claim.claimantNationalCode !== expectedClaimant) {
       err(
         "claimTrackingCode",
         s1.isClaimantDeceased
-          ? "ادعای درج‌شده متعلق به متوفی اعلام‌شده نیست"
-          : "ادعای درج‌شده باید متعلق به متقاضی یا شخصی که متقاضی نماینده قانونی وی است باشد",
+          ? "باید ادعای درج شده متعلق به متقاضی یا شخصی که متقاضی نماینده قانونی وی است، باشد."
+          : "باید ادعای درج شده متعلق به متقاضی یا شخصی که متقاضی نماینده قانونی وی است، باشد.",
       );
     }
 
@@ -62,7 +65,7 @@ const def = {
     const claimDeadline = addYears(claimBaseDate(claim), RULES.CLAIM_VALIDITY_YEARS);
 
     if (s1.isClaimantDeceased) {
-      const deceased = await h.gateway.call("inquirePerson", c, { nationalCode: s1.deceased.nationalCode });
+      const deceased = await h.gateway.call("inquirePerson", c, { nationalCode: s1.deceased.nationalCode, ...(MOCK ? { mockDeceased: true } : {}) });
       if (deceased.isAlive) err("deceased.nationalCode", "طبق استعلام ثبت احوال، شخص اعلام‌شده فوت نکرده است");
 
       // ماده ۷ ردیف ۱: متقاضی (یا اصیلِ متقاضی) بر اساس گواهی انحصار وراثت یکی از وراث باشد
@@ -71,18 +74,18 @@ const def = {
         heirNationalCode: h.principalOf(request),
       });
       if (!heirs.isHeir) {
-        err("deceased.nationalCode", "متقاضی باید بر اساس گواهی انحصار وراثت یکی از وراث متوفی یا نماینده قانونی یکی از وراث باشد");
+        err("deceased.nationalCode", "متقاضی باید بر اساس گواهی انحصار وراثت (که از سازمان ثبت احوال استعلام می‌شود) یکی از وراث متوفی یا نماینده قانونی یکی از وراث باشد");
       }
 
       // ماده ۷ ردیف ۲: حداکثر پنج ماه از فوت یا سقف مهلت اقدام متوفی (هر کدام بیشتر)
       const deathDeadline = addMonths(s1.deceased.deathDate, RULES.DECEASED_DEADLINE_MONTHS);
       const deadline = deathDeadline > claimDeadline ? deathDeadline : claimDeadline;
       if (now > deadline) {
-        err("deceased.deathDate", `مهلت درج گواهی اقدام (تا ${deadline.toISOString().slice(0, 10)}) به پایان رسیده است`);
+        err("deceased.deathDate", "در صورتی که مدعی فوت شده باشد، مهلت درج گواهی اقدام حداکثر پنج ماه از زمان فوت یا در سقف مهلت اقدام متوفی (هر کدام بیشتر باشد)، است.");
       }
     } else if (now > claimDeadline) {
       // ملاحظه ۱ ماده ۶
-      err("claimTrackingCode", "از تاریخ درج ادعا در سامانه بیش از دو سال گذشته است");
+      err("claimTrackingCode", "نباید از تاریخ درج ادعا در سامانه بیش از دو سال گذشته باشد. در صورتی که متقاضی در نسخه آزمایشی سامانه درج ادعا کرده باشد مبدا زمانی دو سال از زمان راه‌اندازی رسمی، محاسبه خواهد شد.");
     }
 
     // ماده ۱۴: اطلاعات ادعای مرتبط با کد رهگیری (پس از رضایت به متقاضی نمایش داده می‌شود)

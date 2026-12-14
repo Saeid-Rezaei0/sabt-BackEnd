@@ -16,8 +16,11 @@ const {
 
 const digits = (schema) =>
   z.preprocess((v) => (typeof v === "string" ? toEnglishDigits(v.trim()) : v), schema);
+// گزینه‌ها از «داده‌های اولیه» زنده خوانده می‌شوند (آرایه در کش درجا به‌روز می‌شود)
 const enumOf = (list, label) =>
-  z.enum(valuesOf(list), { errorMap: () => ({ message: `${label} نامعتبر است` }) });
+  z
+    .string({ required_error: `${label}: این فیلد الزامی است`, invalid_type_error: `${label} نامعتبر است` })
+    .refine((v) => valuesOf(list).includes(v), { message: `${label} نامعتبر است` });
 
 const nationalCode = digits(z.string().refine(isValidNationalCode, "کد ملی نامعتبر است"));
 const legalNationalId = digits(
@@ -50,14 +53,24 @@ const location = z.object({
 });
 
 // ================= اطلاعات اولیه متقاضی =================
+// وضعیت ثبت نام در ثنا: یکی از گزینه‌های «داده‌های اولیه» (sanaStatuses).
+// برای سازگاری، true/false هم پذیرفته می‌شود. گزینه پیش‌فرض سند «در سامانه ثنا ثبت نام کرده است»
+// (مقدار "true") و گزینه‌های افزوده‌شده با معنای «ثبت نام کرده» (true_…) به معنای ثبت‌نام است.
+const isSanaRegistered = (v) => v === "true" || String(v).startsWith("true_");
+const sanaStatus = z.preprocess(
+  (v) => (typeof v === "boolean" ? String(v) : v),
+  enumOf(BASE_INFO.sanaStatuses, "وضعیت ثبت نام متقاضی در سامانه ثنا قوه قضاییه"),
+);
 const applicant = ({ requireBirthDate }) =>
-  z.object({
-    nationalCode, // کد ملی متقاضی
-    birthDate: requireBirthDate ? pastDate : pastDate.optional(), // تاریخ تولد (فقط درج ادعا الزامی)
-    mobile, // شماره تلفن همراه متقاضی
-    sanaRegistered: bool, // وضعیت ثبت‌نام در سامانه ثنا
-    role: enumOf(BASE_INFO.applicantRoles, "سمت متقاضی"), // سمت متقاضی
-  });
+  z
+    .object({
+      nationalCode, // کد ملی متقاضی
+      birthDate: requireBirthDate ? pastDate : pastDate.optional(), // تاریخ تولد (فقط درج ادعا الزامی)
+      mobile, // شماره تلفن همراه متقاضی
+      sanaRegistered: sanaStatus, // وضعیت ثبت نام متقاضی در سامانه ثنا قوه قضاییه
+      role: enumOf(BASE_INFO.applicantRoles, "سمت متقاضی"), // سمت متقاضی
+    })
+    .transform((a) => ({ ...a, sanaStatus: a.sanaRegistered, sanaRegistered: isSanaRegistered(a.sanaRegistered) }));
 
 // ================= سند نمایندگی (ماده ۹ و ۱۰) =================
 const representationDocument = z.object({
